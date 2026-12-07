@@ -54,3 +54,6 @@ required-features = ["wallet"]
 
 [lints]
 workspace = true
+
+[package.metadata.docs.rs]
+all-features = true
