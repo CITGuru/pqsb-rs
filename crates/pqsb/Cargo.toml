@@ -1,0 +1,56 @@
+[package]
+name = "pqsb"
+description = "Quantum-safe Bitcoin locks (PQSB-segwit), the signer's side: a lock's secrets from a seed, the search for its spend, the witness, and the signed-once record. Experimental and unaudited"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[features]
+# The folder-backed wallet used by Rust applications and the CLI.
+wallet = ["bip39", "file-record", "consensus-check", "dep:getrandom"]
+# `spend_lock` runs a spend it found through Bitcoin Core's own script interpreter before recording it. Builds
+# libbitcoinconsensus, which needs a C++ compiler.
+consensus-check = ["dep:bitcoinconsensus"]
+# `FileRecord`: the record of locks that have signed, as one file per lock in a folder.
+file-record = ["dep:serde", "dep:serde_json", "dep:tempfile"]
+# `lock_path` and `derive_lock_seed`: a lock's seed from a BIP-39 seed along a hardened BIP-32 path.
+bip32 = ["dep:bip32"]
+# `derive_lock_seed_from_phrase`: the same from a seed phrase.
+bip39 = ["bip32", "dep:bip39"]
+
+[dependencies]
+getrandom = { version = "0.4.3", optional = true }
+pqsb-script.workspace = true
+thiserror.workspace = true
+bitcoin.workspace = true
+k256 = { version = "0.14.0", features = ["ecdsa"] }
+sha2 = "0.11.1"
+hmac = "0.13.0"
+zeroize.workspace = true
+serde = { version = "1.0.229", features = ["derive"], optional = true }
+serde_json = { workspace = true, optional = true }
+tempfile = { workspace = true, optional = true }
+bip32 = { version = "0.6.0", features = ["alloc"], optional = true }
+bip39 = { workspace = true, optional = true }
+bitcoinconsensus = { workspace = true, optional = true }
+
+[dev-dependencies]
+bitcoinconsensus.workspace = true
+tempfile.workspace = true
+getrandom = "0.4.3"
+
+[[example]]
+name = "wallet"
+required-features = ["bip39", "file-record"]
+
+[[example]]
+name = "wallet_payment"
+required-features = ["wallet"]
+
+[lints]
+workspace = true

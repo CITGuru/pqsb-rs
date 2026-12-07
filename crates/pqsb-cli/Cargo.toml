@@ -1,0 +1,32 @@
+[package]
+name = "pqsb-cli"
+description = "Quantum-safe Bitcoin locks (PQSB-segwit), the command line: a wallet of locks, their addresses and their spends. Experimental and unaudited"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[[bin]]
+name = "pqsb"
+path = "src/main.rs"
+# The `pqsb` library has this name too: one page of documentation can't be both.
+doc = false
+
+[dependencies]
+pqsb = { version = "0.1.0", path = "../pqsb", features = ["wallet"] }
+bitcoin.workspace = true
+clap = { version = "4.6.0", features = ["derive"] }
+zeroize.workspace = true
+minreq = { version = "3.0.0", features = ["https-rustls"] }
+serde_json.workspace = true
+
+[dev-dependencies]
+bitcoinconsensus.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

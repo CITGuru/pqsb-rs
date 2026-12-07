@@ -1,0 +1,21 @@
+[package]
+name = "pqsb-script"
+description = "Quantum-safe Bitcoin locks (PQSB-segwit), the public side: a lock's script, output and address from its commitments. No secrets. Experimental and unaudited"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords.workspace = true
+categories.workspace = true
+
+[dependencies]
+thiserror.workspace = true
+bitcoin.workspace = true
+
+[dev-dependencies]
+bitcoinconsensus.workspace = true
+
+[lints]
+workspace = true
