@@ -10,7 +10,9 @@
 Requires **Rust 1.94.1+** and a **C++ compiler** (for `libbitcoinconsensus`).
 
 ```sh
-cargo install --path crates/pqsb-cli    # installs `pqsb`
+cargo install pqsb-cli                  # installs `pqsb` from crates.io
+# or from a local checkout:
+cargo install --path crates/pqsb-cli
 ```
 
 ## Quick workflows

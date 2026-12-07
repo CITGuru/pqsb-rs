@@ -19,7 +19,7 @@ Requires Rust **1.94.1+** (edition 2024).
 ### Command-line wallet (`pqsb`)
 
 ```sh
-cargo install --path crates/pqsb-cli
+cargo install pqsb-cli    # or from a local checkout: cargo install --path crates/pqsb-cli
 
 pqsb init          # create a 24-word wallet in ~/.pqsb (testnet4 by default)
 pqsb address       # issue a fresh lock address (send one coin, once)

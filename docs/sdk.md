@@ -26,11 +26,11 @@ Signing always needs a *record*. [The record](#the-record) explains what it is a
 
 ## Install
 
-Requires **Rust 1.94.1+**. `pqsb` is not yet published on crates.io; point to a local checkout (adjust the path if your checkout is elsewhere):
+Requires **Rust 1.94.1+**. Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-pqsb = { path = "../pqsb-rs/crates/pqsb", features = ["bip39", "file-record"] }
+pqsb = { version = "0.1", features = ["bip39", "file-record"] }
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
 zeroize = "1"
 

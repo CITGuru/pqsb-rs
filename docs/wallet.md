@@ -17,11 +17,11 @@ It creates a temporary wallet, prints one `tb1q…` deposit address, and reopens
 
 ## 1. Create a wallet and get an address
 
-Requires **Rust 1.94.1+** and a **C++ compiler** (the `wallet` feature enables `consensus-check`, which builds `libbitcoinconsensus`). For an application in a sibling directory to this checkout, add these dependencies to its `Cargo.toml` (adjust the path if your checkout is elsewhere):
+Requires **Rust 1.94.1+** and a **C++ compiler** (the `wallet` feature enables `consensus-check`, which builds `libbitcoinconsensus`). Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-pqsb = { path = "../pqsb-rs/crates/pqsb", features = ["wallet"] }
+pqsb = { version = "0.1", features = ["wallet"] }
 bitcoin = "0.32"
 ```
 
