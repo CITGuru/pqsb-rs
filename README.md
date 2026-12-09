@@ -197,7 +197,7 @@ What the test suite checks:
 
 #### Testnet4
 
-Nine level-80 spends signed by the `pqsb` binary have been mined on testnet4, and four more (10–13) were broadcast on 8 December 2026 and were still unconfirmed when this table was written. Each spends one lock; transactions 3–7 were broadcast as an unconfirmed chain and mined together, as were 8 and 9, and 10–13 are an unconfirmed chain too. Transactions 9 and 11–13 spend locks with tags; the others spend locks with pins.
+Thirteen level-80 spends signed by the `pqsb` binary have been mined on testnet4. Each spends one lock; transactions 3–7 were broadcast as an unconfirmed chain and mined together, as were 8 and 9, and 10–13. Transactions 9 and 11–13 spend locks with tags; the others spend locks with pins.
 
 | # | Transaction | Spends | Outputs (sat) | Fee (sat) | Size (vB) | Search | Block |
 |---|---|---|---|---|---|---|---|
@@ -210,18 +210,20 @@ Nine level-80 spends signed by the `pqsb` binary have been mined on testnet4, an
 | 7 | [`16b50a98…dbbf`](https://mempool.space/testnet4/tx/16b50a984702a04b3abe1496eed27a451d049d951b2bc0d032451ae4fed7dbbf) | wallet lock 5 | lock 6: 83,192 | 2,300 | 1,072 | 4.55bn tries, 365 s | 165170 |
 | 8 | [`dba7fc7c…8b21`](https://mempool.space/testnet4/tx/dba7fc7cb7501212fe118dd7b7eedb664bb950066ca7beb04651daec7eac8b21) | wallet lock 6 | lock 7 (tags): 81,048 | 2,144 | 1,072 | 4.32bn tries, 110 s | 165405 |
 | 9 | [`c7613091…0d85`](https://mempool.space/testnet4/tx/c761309160f10f664931dd1585186503ca1061b3b2b23dcfca91f60523d80d85) | wallet lock 7 (**tags**) | lock 8: 78,664 | 2,384 | 1,192 | 0.74bn tries, 16 s | 165405 |
-| 10 | [`91b26792…b97d`](https://mempool.space/testnet4/tx/91b26792c4ecf741b7cbb6d2dd1916348308723d13286ce201aa46dfcd3ab97d) | wallet lock 8 | lock 9 (tags): 76,520 | 2,144 | 1,072 | 9.58bn tries, 249 s | unconfirmed |
-| 11 | [`fd3d8161…27a4`](https://mempool.space/testnet4/tx/fd3d8161db067d43718eb1827e16fc706e092ac917df13708d5d04c0725127a4) | wallet lock 9 (**tags**) | lock 10 (tags): 74,136 | 2,384 | 1,191 | 0.06bn tries, 1.6 s | unconfirmed |
-| 12 | [`f604e802…d416`](https://mempool.space/testnet4/tx/f604e802e36f4ad7e5bdf598a85946b832ef09fa71b0e2e23f021ad94c9fd416) | wallet lock 10 (**tags**) | lock 11 (tags): 71,752 | 2,384 | 1,191 | 0.33bn tries, 7.1 s | unconfirmed |
-| 13 | [`61febc10…3afb`](https://mempool.space/testnet4/tx/61febc10ad0bf85481d2054c1cf564ebb4b7dc2f11cacf6c93f84ddbff6d3afb) | wallet lock 11 (**tags**) | lock 12 (tags): 69,368 | 2,384 | 1,192 | 0.08bn tries, 1.7 s | unconfirmed |
+| 10 | [`91b26792…b97d`](https://mempool.space/testnet4/tx/91b26792c4ecf741b7cbb6d2dd1916348308723d13286ce201aa46dfcd3ab97d) | wallet lock 8 | lock 9 (tags): 76,520 | 2,144 | 1,072 | 9.58bn tries, 249 s | 165575 |
+| 11 | [`fd3d8161…27a4`](https://mempool.space/testnet4/tx/fd3d8161db067d43718eb1827e16fc706e092ac917df13708d5d04c0725127a4) | wallet lock 9 (**tags**) | lock 10 (tags): 74,136 | 2,384 | 1,191 | 0.06bn tries, 1.6 s | 165575 |
+| 12 | [`f604e802…d416`](https://mempool.space/testnet4/tx/f604e802e36f4ad7e5bdf598a85946b832ef09fa71b0e2e23f021ad94c9fd416) | wallet lock 10 (**tags**) | lock 11 (tags): 71,752 | 2,384 | 1,191 | 0.33bn tries, 7.1 s | 165575 |
+| 13 | [`61febc10…3afb`](https://mempool.space/testnet4/tx/61febc10ad0bf85481d2054c1cf564ebb4b7dc2f11cacf6c93f84ddbff6d3afb) | wallet lock 11 (**tags**) | lock 12 (tags): 69,368 | 2,384 | 1,192 | 0.08bn tries, 1.7 s | 165575 |
 
 #### Mainnet
 
-One level-80 spend signed by the `pqsb` binary has been mined on mainnet, as a small trial. The warning at the top of this README still stands: do not use this for real funds.
+Three level-80 spends signed by the `pqsb` binary have been mined on mainnet, as small trials. Transactions 2 and 3 were broadcast as an unconfirmed chain and mined together; transaction 3 is the first mainnet spend of a lock with tags. The warning at the top of this README still stands: do not use this for real funds.
 
 | # | Transaction | Spends | Outputs (sat) | Fee (sat) | Size (vB) | Search | Block |
 |---|---|---|---|---|---|---|---|
 | 1 | [`d06ccf9e…6d33`](https://mempool.space/tx/d06ccf9e0722a76b87d3da49680dd76f1ee27e5b37f18880e1f9e407bd086d33) | wallet lock 0 | lock 1: 27,686; P2WPKH: 27,686 | 1,656 | 1,103 | 9.96bn tries, 253 s | 979100 |
+| 2 | [`3e6c214c…02b7`](https://mempool.space/tx/3e6c214c770bf3c59ae5796f48e3a812baf8c1325b71e7602d79ed2b065502b7) | wallet lock 1 | lock 2 (tags): 25,542 | 2,144 | 1,072 | 1.18bn tries, 32 s | 979363 |
+| 3 | [`b6040228…7974`](https://mempool.space/tx/b604022814d565473967bc76170610c476967aab54215ba5656321e83e357974) | wallet lock 2 (**tags**) | lock 3: 23,158 | 2,384 | 1,191 | 0.10bn tries, 2.4 s | 979363 |
 
 Search times are from one laptop run each; the expected number of tries at level 80 is about 3.7bn for a lock with pins and about 0.19bn for a lock with tags.
 
