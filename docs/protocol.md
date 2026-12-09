@@ -36,7 +36,9 @@ P2WSH funding output  ──▶  Unsigned spending tx (final inputs & outputs)
 
 ## 1. Lock layout and validation limits
 
-A lock's shape is public data described by `LockLayout { commitments: N, pins: c, lengths: [d_0, …, d_{h-1}] }`:
+A lock's shape is public data described by `LockLayout { commitments: N, pins: c, lengths: [d_0, …, d_{h-1}], tags }`. There are two kinds of lock: one **with pins** (`tags: None`, described first below) and one **with tags over groups** (`tags: Some(..)` and `c = 0`, described in [section 4](#the-lock-with-tags-over-groups)). They are different scripts, and so different addresses.
+
+For a lock with pins:
 
 - `N` (`commitments`): number of 20-byte commitments pushed by the script (the pool, indexed `0` to `N − 1` from bottom to top).
 - `h = lengths.len()`: number of positions opened by a spend, in script execution order (`0` to `h − 1`).
@@ -169,6 +171,33 @@ Without pins, a forger who observes `h` revealed openings on a broadcast transac
 - Because `tag_i` reveals `SHA256(open_p)` rather than `open_p`, the forger cannot spend `p` as an opening—only use it as a positional anchor. Any reordering of the `h` revealed openings that shifts pool indices so a pinned position no longer lands on its tagged commitment is rejected by `OP_RIPEMD160 OP_EQUALVERIFY`.
 - Before accepting a candidate spend, `find_spend` runs `count_arrangements` over all valid placements of the `h` opened items and requires `arrangements <= (h − c)!` (e.g., `5! = 120` at level 80, `2! = 2` at levels 87 and 95).
 
+### The lock with tags over groups
+
+Espresso's second SegWit lock replaces the pins with **tags over groups**: one tag covers a group of two or three positions. It is what `LockLayout::tags_level_80()` builds. The gates, the digests, the predicate and the search are the same as for the lock with pins; only how the script picks commitments, which search hits can be used, and the witness differ.
+
+A layout with tags is `tags: Some(TagGroups { schedule, joins })`:
+
+- **`schedule`** lists the script's events in the order it runs them. `A` to `D` check a group's tag. `l` is a lookup for the group whose witness number is on top of the stack. `f` is a lookup in no group. Positions are numbered by their lookups.
+- **`joins`** has one digit for each group, joining the witness numbers `w` of its positions into one number: `2` is `|w0 − w1|`, `3` is `w0 + w1 − w2`, `4` is `w0 − w1 + w2`.
+
+The script checks every group's tag before that group's lookups:
+
+1. It fetches the group's witness numbers and joins them (`OP_2DUP OP_SUB OP_ABS`, `OP_3DUP OP_SUB OP_ADD` or `OP_3DUP OP_SUB OP_SUB`).
+2. The joined number takes one more commitment out of the pool (`OP_ROLL`).
+3. That commitment must be opened by its tag, `SHA256(opening)`, checked with `OP_RIPEMD160 OP_EQUALVERIFY`. The opening behind a tag stays secret.
+4. Each lookup then uses one of the group's numbers to take a position's commitment and checks its opening with `OP_HASH160 OP_EQUALVERIFY`.
+
+A forger who reorders a group's openings changes the group's numbers, and so needs the tag of whichever entry the joined number then points at. They hold only the tags of one spend.
+
+The witness, bottom to top: the ordinary signature, one 32-byte tag for each group, then five items for each position (the last position first): the short signature, key `A`, the opening, key `B`, and the witness number. A witness number is the commitment's place in the pool plus the count of witness numbers lying over the pool at that moment, so it can exceed `N − 1`.
+
+Two things decide whether a search hit can be used, and `find_spend` checks both before it returns a spend:
+
+- **Tags must fit.** For the openings found, there must be an entry outside them for each group that the joined number points at. About half of all hits have none.
+- **The cap.** The spend must leave a forger no more than `LockLayout::max_arrangements()` ways to place its openings and aim its tags: 1, 2 or 4 for the published layouts, and 1 for any other layout with tags. The level's bound holds only for a spend within the cap.
+
+At level 80 about a third of hits pass both (32.7% in Espresso's simulation; not proved). The tag fitting and the count of arrangements follow `solve_tags` and `arrangements` of Espresso's `qsb2/p2wsh_tags.py`, and are tested against 450 draws of it.
+
 ---
 
 ## 5. CPU search architecture (`find_spend`)
@@ -203,7 +232,24 @@ The six published SegWit layouts from Espresso's `qsb2/p2wsh_pins.py`, cross-che
 | 88 | 79 | 4 | 9 | `[55, 59×8]` | 201 | 1,985 | 3,909 | 120 |
 | 95 | 88 | 6 | 8 | `[55, 58, 59×6]` | 201 | 2,176 | 3,974 | 2 |
 
-`pqsb-cli` and `Wallet::next_address`/`Wallet::spend` use `LockLayout::level_80()`; custom validated layouts can be used via `Wallet::reserve_address`/`Wallet::spend_with_layout` or the low-level SDK.
+The ten published layouts with tags from Espresso's `qsb2/p2wsh_tags.py` (at `3580b12`), cross-checked by script SHA-256 against `qsb2.p2wsh_tags.script_of` in `crates/pqsb-script/tests/script.rs` (`LockLayout::tags_level(bits)`):
+
+| Level (classical) | `N` | `h` | Schedule, joins | `lengths` | Ops | Script bytes | Max witness bytes | Max arrangements | Signer's tries |
+|---|---|---|---|---|---:|---:|---:|---:|---:|
+| 64 | 113 | 8 | `AllBlCllllf` `422` | `[58, 59×7]` | 201 | 2,686 | 4,389 | 1 | 2^11.5 |
+| 72 | 113 | 8 | `AllBlCllllf` `422` | `[57, 59×7]` | 201 | 2,686 | 4,388 | 1 | 2^19.5 |
+| 77 | 82 | 9 | `AllBlClllllf` `424` | `[57, 59×8]` | 201 | 2,036 | 3,929 | 4 | 2^24.9 |
+| 79 | 113 | 8 | `AlBllCllllf` `224` | `[56, 59×7]` | 201 | 2,686 | 4,387 | 2 | 2^27.0 |
+| 80 (`LockLayout::tags_level_80`) | 113 | 8 | `AllBlCllllf` `422` | `[56, 59×7]` | 201 | 2,686 | 4,387 | 1 | 2^27.5 |
+| 85 | 82 | 9 | `AllBlClllllf` `424` | `[56, 59×8]` | 201 | 2,036 | 3,928 | 4 | 2^32.9 |
+| 87 | 113 | 8 | `AlBllCllllf` `224` | `[55, 59×7]` | 201 | 2,686 | 4,386 | 2 | 2^35.0 |
+| 88 | 113 | 8 | `AllBlCllllf` `422` | `[55, 59×7]` | 201 | 2,686 | 4,386 | 1 | 2^35.5 |
+| 93 | 82 | 9 | `AllBlClllllf` `424` | `[55, 59×8]` | 201 | 2,036 | 3,927 | 4 | 2^40.9 |
+| 95 | 113 | 8 | `AlBllCllllf` `224` | `[54, 59×7]` | 201 | 2,686 | 4,385 | 2 | 2^43.0 |
+
+The signer's tries are Espresso's figures. At level 80 the lock with tags needs about 20 times fewer tries than the lock with pins (2^27.5 against 2^31.8), for a spend of about 1,180 vB against 1,060. Espresso no longer makes the lock with pins. By their own notes, no lock with tags had been funded on mainnet when it was published, the part of hits kept is simulated, and their Lean proof covers the `AllBlCllllf` `422` layout only.
+
+`pqsb-cli` and `Wallet::next_address` use `LockLayout::level_80()`, the lock with pins, by default. `pqsb address --kind tags` and `Wallet::next_tags_address` hand out `LockLayout::tags_level_80()`. `Wallet::spend` and `pqsb spend --from` find an address's kind from the address. Custom validated layouts can be used via `Wallet::reserve_address`/`Wallet::spend_with_layout` or the low-level SDK.
 
 ---
 

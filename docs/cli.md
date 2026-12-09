@@ -65,7 +65,7 @@ The network is part of a lock's path—coin `0'` on the main network and `1'` on
 |---|---|
 | [`init`](#init) | Create a wallet folder with a new 24-word phrase, or restore an existing phrase with `--first-index` |
 | [`address`](#address) | Issue and record the next deposit address (or derive a specific index or raw seed) |
-| [`list`](#list) | List issued addresses on the current network with their path and `signed`/`unsigned` status |
+| [`list`](#list) | List issued addresses on the current network with their path, `signed`/`unsigned` status and kind |
 | [`spend`](#spend) | Build, sign, print, and optionally broadcast a single-input spend of a lock's coin |
 | [`sign`](#sign) | Sign one lock input of an unsigned transaction built elsewhere |
 | [`broadcast`](#broadcast) | Broadcast a signed transaction through the Esplora server |
@@ -94,6 +94,9 @@ Prints the next lock's address on standard output and remembers it. Its path goe
 | `--account N` | The account under the phrase, `0` unless given |
 | `--change` | The chain of change addresses, not the chain of deposit addresses |
 | `--seed-file FILE` | The address of a raw 32-byte seed's one lock (64 hex characters in the file, `-` for standard input), with no wallet. It can't be combined with the three above |
+| `--kind pins\|tags` | The kind of lock. `pins` is the default. `tags` is Espresso's newer lock: it signs in seconds, not minutes, and its spend is about 120 vB larger |
+
+The two kinds are different locks: the same index, or the same raw seed, gives a different address in each. The lock with tags has had far less use, on this code and on Espresso's, so `pins` stays the default. `spend` and `sign` take `--kind` too. With `--from` they don't need it: the kind is found from the address. With `--index` or `--seed-file` alone, the lock is the one with pins unless `--kind tags` is given.
 
 Two `address` commands at once wait for one another, so each gets its own address. Automatic allocation skips indexes already issued on another test network because all test networks share coin type `1'`.
 
@@ -101,7 +104,7 @@ A lock of the phrase is at `m/7773'/coin'/account'/chain'/index'` (see [derivati
 
 ### `list`
 
-Prints one line for each address handed out on the network: the lock's path, its address, and `signed` or `unsigned`, separated by tabs.
+Prints one line for each address handed out on the network: the lock's path, its address, `signed` or `unsigned`, and its kind (`pins`, `tags`, or `other` for a layout of its own), separated by tabs. The kind column is new in 0.2.
 
 ### `spend`
 

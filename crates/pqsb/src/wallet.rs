@@ -190,9 +190,31 @@ impl Wallet {
         Ok((phrase, passphrase))
     }
 
-    /// Reserves a fresh level-80 deposit address, saving its position before returning it.
+    /// Reserves a fresh level-80 deposit address, saving its position before returning it. Its lock is the lock
+    /// with pins, [`LockLayout::level_80`].
     pub fn next_address(&self) -> Result<String, Error> {
         Ok(self.reserve_address(0, false, None, &LockLayout::level_80())?.address)
+    }
+
+    /// Reserves a fresh level-80 deposit address whose lock is the lock with tags, [`LockLayout::tags_level_80`]:
+    /// it signs in seconds where the lock with pins takes minutes, and it is the newer and less tried of the two.
+    pub fn next_tags_address(&self) -> Result<String, Error> {
+        Ok(self.reserve_address(0, false, None, &LockLayout::tags_level_80())?.address)
+    }
+
+    /// Which level-80 lock an issued address is: the lock with pins or the lock with tags. An address is one lock
+    /// of one kind, so it is found by deriving each and comparing. An address made with any other layout is refused.
+    pub fn layout_of(&self, issued: &WalletAddress) -> Result<LockLayout, Error> {
+        for layout in [LockLayout::level_80(), LockLayout::tags_level_80()] {
+            let secrets = self.lock_secrets(issued.position, &layout)?;
+            if build_lock_address(self.network, secrets.script()) == issued.address {
+                return Ok(layout);
+            }
+        }
+        Err(Error::Wallet(format!(
+            "{} is neither level-80 lock at its position: it has a layout of its own",
+            issued.address
+        )))
     }
 
     /// Issues an address on a specific account and chain. Naming an existing index returns its original address.
@@ -303,8 +325,10 @@ impl Wallet {
     /// Spends one issued level-80 lock's funding output to a destination, less an absolute fee.
     /// The caller checks confirmation and unspent status. The returned transaction is ready for broadcast.
     ///
-    /// The search takes minutes: `control` counts its tries and can stop it from another thread, which leaves the
-    /// lock unsigned. Refused before the lock signs: a fee of zero or of more than half the output, a destination
+    /// The lock may be of either kind: which it is, is found from the address ([`Wallet::layout_of`]).
+    ///
+    /// The search takes minutes for a lock with pins and seconds for one with tags: `control` counts its tries and
+    /// can stop it from another thread, which leaves the lock unsigned. Refused before the lock signs: a fee of zero or of more than half the output, a destination
     /// that would get dust, and a destination that is the lock itself or a lock of this wallet that has signed.
     /// [`Wallet::max_spend_vsize`] is the size to count a fee rate on.
     pub fn spend(
@@ -315,7 +339,18 @@ impl Wallet {
         fee: Amount,
         control: &SearchControl,
     ) -> Result<Transaction, Error> {
-        self.spend_with_layout(funding, vout, destination, fee, &LockLayout::level_80(), control)
+        let paid = funding.output.get(vout as usize).and_then(|coin| {
+            Address::from_script(&coin.script_pubkey, self.network).ok().map(|address| address.to_string())
+        });
+        let issued = self.addresses()?;
+        // An output that isn't an issued address, or is one of a layout of its own, is refused below.
+        let layout = match issued.iter().find(|entry| Some(&entry.address) == paid.as_ref()).map(|d| self.layout_of(d))
+        {
+            Some(Ok(layout)) => layout,
+            Some(Err(Error::Wallet(_))) | None => LockLayout::level_80(),
+            Some(Err(why)) => return Err(why),
+        };
+        self.spend_with_layout(funding, vout, destination, fee, &layout, control)
     }
 
     /// The most virtual bytes a spend made by [`Wallet::spend`] to `destination` can take: multiply by a fee rate

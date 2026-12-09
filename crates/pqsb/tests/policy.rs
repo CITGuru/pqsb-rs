@@ -100,15 +100,15 @@ fn spend_and_check(seed: u8, layout: &LockLayout) -> Result<(LockSpend, Transact
 fn spends_are_within_the_relay_rules_at_every_shape_of_layout() -> TestResult {
     for (seed, layout) in [
         (40, layout(59)),
-        (41, LockLayout { commitments: 88, pins: 6, lengths: vec![59; 8] }),
-        (42, LockLayout { commitments: 79, pins: 0, lengths: vec![59; 3] }),
-        (43, LockLayout { commitments: 30, pins: 3, lengths: vec![59; 3] }),
+        (41, LockLayout { commitments: 88, pins: 6, lengths: vec![59; 8], tags: None }),
+        (42, LockLayout { commitments: 79, pins: 0, lengths: vec![59; 3], tags: None }),
+        (43, LockLayout { commitments: 30, pins: 3, lengths: vec![59; 3], tags: None }),
         (44, LockLayout { commitments: 78, ..layout(59) }),
-        (45, LockLayout { commitments: 6, pins: 1, lengths: vec![59, 59] }),
-        (46, LockLayout { commitments: 2, pins: 1, lengths: vec![59] }),
-        (47, LockLayout { commitments: 5, pins: 2, lengths: vec![59; 2] }),
-        (48, LockLayout { commitments: 8, pins: 3, lengths: vec![59; 4] }),
-        (49, LockLayout { commitments: 1, pins: 0, lengths: vec![59] }),
+        (45, LockLayout { commitments: 6, pins: 1, lengths: vec![59, 59], tags: None }),
+        (46, LockLayout { commitments: 2, pins: 1, lengths: vec![59], tags: None }),
+        (47, LockLayout { commitments: 5, pins: 2, lengths: vec![59; 2], tags: None }),
+        (48, LockLayout { commitments: 8, pins: 3, lengths: vec![59; 4], tags: None }),
+        (49, LockLayout { commitments: 1, pins: 0, lengths: vec![59], tags: None }),
     ] {
         let (spend, _) = spend_and_check(seed, &layout)?;
         let unpinned = u64::try_from(layout.positions() - layout.pins)?;
@@ -120,16 +120,16 @@ fn spends_are_within_the_relay_rules_at_every_shape_of_layout() -> TestResult {
 #[test]
 fn a_layout_no_spend_could_meet_makes_no_lock() {
     for (commitments, pins, positions) in [(1, 1, 1), (4, 2, 2), (7, 3, 4), (10, 4, 4), (16, 6, 6)] {
-        let unspendable = LockLayout { commitments, pins, lengths: vec![59; positions] };
+        let unspendable = LockLayout { commitments, pins, lengths: vec![59; positions], tags: None };
         assert!(matches!(LockSecrets::derive(&[50; 32], &unspendable), Err(Error::Layout(_))), "{unspendable:?}");
     }
     for refused in [
         LockLayout { pins: 10, ..LockLayout::level_80() },
         LockLayout { lengths: vec![], ..LockLayout::level_80() },
-        LockLayout { lengths: vec![29, 59], commitments: 10, pins: 0 },
-        LockLayout { lengths: vec![60], commitments: 10, pins: 0 },
-        LockLayout { commitments: usize::MAX, pins: 0, lengths: vec![59] },
-        LockLayout { commitments: 100, pins: 0, lengths: vec![59; 13] },
+        LockLayout { lengths: vec![29, 59], commitments: 10, pins: 0, tags: None },
+        LockLayout { lengths: vec![60], commitments: 10, pins: 0, tags: None },
+        LockLayout { commitments: usize::MAX, pins: 0, lengths: vec![59], tags: None },
+        LockLayout { commitments: 100, pins: 0, lengths: vec![59; 13], tags: None },
     ] {
         assert!(matches!(LockSecrets::derive(&[50; 32], &refused), Err(Error::Layout(_))), "{refused:?}");
     }
@@ -137,7 +137,7 @@ fn a_layout_no_spend_could_meet_makes_no_lock() {
 
 #[test]
 fn every_position_pinned_at_the_fewest_commitments_is_found() -> TestResult {
-    let layout = LockLayout { commitments: 11, pins: 4, lengths: vec![59; 4] };
+    let layout = LockLayout { commitments: 11, pins: 4, lengths: vec![59; 4], tags: None };
     let (spend, _) = spend_and_check(51, &layout)?;
     assert_eq!(spend.arrangements, 1);
     Ok(())
@@ -145,7 +145,7 @@ fn every_position_pinned_at_the_fewest_commitments_is_found() -> TestResult {
 
 #[test]
 fn the_strictest_position_need_not_be_the_first() -> TestResult {
-    let layout = LockLayout { commitments: 79, pins: 1, lengths: vec![59, 56] };
+    let layout = LockLayout { commitments: 79, pins: 1, lengths: vec![59, 56], tags: None };
     let (spend, tx) = spend_and_check(52, &layout)?;
     assert_eq!(spend.arrangements, 1);
     assert!(spend.tries > 1_000, "{} tries", spend.tries);
@@ -163,7 +163,7 @@ fn level_72_is_found_and_accepted() -> TestResult {
 
 #[test]
 fn a_witness_with_indices_past_127_is_within_the_layouts_bound() -> TestResult {
-    let layout = LockLayout { commitments: 141, pins: 0, lengths: vec![58] };
+    let layout = LockLayout { commitments: 141, pins: 0, lengths: vec![58], tags: None };
     let mut long_indices = 0;
     for seed in 60..90 {
         let (spend, _) = spend_and_check(seed, &layout)?;

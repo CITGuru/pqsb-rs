@@ -30,7 +30,7 @@ fn bitcoin_core_accepts_a_spend_we_find() -> TestResult {
 
 #[test]
 fn bitcoin_core_accepts_the_eight_position_six_pin_layout() -> TestResult {
-    let layout = LockLayout { commitments: 88, pins: 6, lengths: vec![59; 8] };
+    let layout = LockLayout { commitments: 88, pins: 6, lengths: vec![59; 8], tags: None };
     let secrets = LockSecrets::derive(&[22; 32], &layout)?;
     let mut tx = spending(vec![input(1)], vec![output(COIN - 2_000, 9)]);
     let spend = spend_lock(&secrets, &mut tx, 0, COIN, &mut MemoryRecord::default(), &SearchControl::new())?;

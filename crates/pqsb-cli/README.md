@@ -5,7 +5,7 @@ The `pqsb` command: a wallet of quantum-safe Bitcoin locks (PQSB-segwit), their 
 A lock is an ordinary P2WSH address whose spend is a hash-based one-time signature, checked by today's Bitcoin Script with no soft fork.
 
 > **Experimental and unaudited. Use testnet coins only.**
-> An independent implementation of [Espresso Systems' PQSB](https://github.com/EspressoSystems/PQSB), written from their paper. It is not affiliated with or endorsed by Espresso Systems and contains none of their code.
+> An independent implementation of [Espresso Systems' PQSB](https://github.com/EspressoSystems/PQSB), written from their paper. It is not affiliated with or endorsed by Espresso Systems.
 
 ## Install
 
@@ -35,8 +35,8 @@ pqsb broadcast - < signed.hex
 | Command | What it does |
 |---|---|
 | `init` | Makes the wallet folder with a new phrase, or restores one from `--phrase-file` with `--first-index N` |
-| `address` | Prints the next deposit address and records it |
-| `list` | Lists the locks handed out, each `signed` or `unsigned` |
+| `address` | Prints the next deposit address and records it. `--kind tags` gives the newer lock that signs in seconds |
+| `list` | Lists the locks handed out, each `signed` or `unsigned`, with its kind |
 | `spend` | Builds, signs and prints a spend of one lock's coin; `--broadcast` sends it |
 | `sign` | Signs a transaction built elsewhere at `--input N` |
 | `broadcast` | Sends a signed transaction through the Esplora server |

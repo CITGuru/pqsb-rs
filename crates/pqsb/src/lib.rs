@@ -17,6 +17,10 @@
 //!   `derive_lock_seed_from_phrase` gives it from a seed phrase.
 //! - [`spend_lock`] searches for the spend of a lock and gives its witness.
 //!
+//! There are two kinds of lock, both Espresso's: the lock with pins ([`LockLayout::level_80`]), and the newer lock
+//! with tags over groups ([`LockLayout::tags_level_80`]), which takes about twenty times fewer tries to sign. They
+//! are different scripts and different addresses, and everything here works on either.
+//!
 //! A lock signs once: a second, different spend shows more of its openings, and the lock's level holds for one. The
 //! only way a spend leaves this crate is [`spend_lock`], which writes it to a [`SpendRecord`] first and refuses a
 //! second, different spend of the same lock.
@@ -76,6 +80,7 @@ mod predicate;
 mod record;
 mod secrets;
 mod spend;
+mod tags;
 
 #[cfg(feature = "bip32")]
 pub use bip32::{ChildNumber, DerivationPath};
@@ -84,8 +89,8 @@ pub use path::derive_lock_seed_from_phrase;
 #[cfg(feature = "bip32")]
 pub use path::{LOCK_PURPOSE, derive_lock_seed, lock_path};
 pub use pqsb_script::{
-    Lock, LockLayout, MAX_SCRIPT_BYTES, MAX_SCRIPT_OPERATIONS, MAX_STANDARD_LOCK_SCRIPT, ScriptError,
-    build_lock_address, build_lock_output, build_lock_script, read_lock_script,
+    Lock, LockLayout, MAX_SCRIPT_BYTES, MAX_SCRIPT_OPERATIONS, MAX_STANDARD_LOCK_SCRIPT, ScriptError, TagEvent,
+    TagGroups, TagPlan, build_lock_address, build_lock_output, build_lock_script, read_lock_script,
 };
 #[cfg(feature = "file-record")]
 pub use record::FileRecord;

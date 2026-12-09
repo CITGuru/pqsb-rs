@@ -135,7 +135,7 @@ mod tests {
         assert_ne!(next.script(), at.script());
         assert!(matches!(LockSecrets::derive_at(&seed, &"m/7773'/1'/0'/0'/3".parse()?, &layout), Err(Error::LockPath)));
         assert!(matches!(LockSecrets::derive_at(&seed, &DerivationPath::default(), &layout), Err(Error::LockPath)));
-        let unspendable = LockLayout { commitments: 4, pins: 2, lengths: vec![59, 59] };
+        let unspendable = LockLayout { commitments: 4, pins: 2, lengths: vec![59, 59], tags: None };
         assert!(matches!(LockSecrets::derive_at(&seed, &path, &unspendable), Err(Error::Layout(_))));
         Ok(())
     }

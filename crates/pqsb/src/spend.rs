@@ -3,8 +3,8 @@
 //! A lock's script reads `h + 1` digests of the spending transaction, one before each `OP_CODESEPARATOR` and one after
 //! the last: position `ℓ` tests an opening against the pair `(z_ℓ, z_{ℓ−1})`. No signature can be computed for a given
 //! transaction. The signer changes the transaction, here its locktime and the lock input's sequence number, until
-//! every position has an opening that passes, each opening used once, the pins met, and no more arrangements left to a
-//! forger than the layout allows.
+//! every position has an opening that passes, each opening used once, the pins or the tags met, and no more
+//! arrangements left to a forger than the layout allows.
 //!
 //! The paper's bound is proved for a nonce of 256 uniform bits in an `OP_RETURN` output. Varying the locktime and the
 //! sequence number instead, as here and in Espresso's measured implementation, is by the paper's own words "outside
@@ -28,6 +28,7 @@ use crate::predicate::{
     Constants, SHORT_SIGNATURE_OVERHEAD, challenge, key_scalars, keys, passes, short_signature, to_number, to_scalar,
 };
 use crate::secrets::LockSecrets;
+use crate::tags::Shape;
 
 /// Timestamp locktime floor (long past, so every tried locktime is immediately final).
 const FIRST_LOCKTIME: u32 = 500_000_000;
@@ -140,6 +141,8 @@ struct Search<'a> {
     separators: Vec<usize>,
     order: Vec<usize>,
     filter: Filter,
+    /// The groups of a lock with tags.
+    shape: Option<Shape>,
     cap: u64,
 }
 
@@ -170,8 +173,11 @@ impl<'a> Search<'a> {
         let strictest_bytes = layout.lengths.get(strictest).map_or(usize::MAX, |d| usize::from(*d));
         let filter = Filter::new(&signed, &constants.half, strictest_bytes);
 
-        let unpinned = u64::try_from(layout.positions().saturating_sub(layout.pins)).unwrap_or(u64::MAX);
-        Ok(Self { secrets, constants, signed, separators, order, filter, cap: (1..=unpinned).product() })
+        let shape = match &layout.tags {
+            Some(tags) => Some(Shape::new(tags).ok_or_else(|| Error::Layout("the schedule doesn't read".into()))?),
+            None => None,
+        };
+        Ok(Self { secrets, constants, signed, separators, order, filter, shape, cap: layout.max_arrangements() })
     }
 
     fn run(&self, contexts: &Contexts, next: &AtomicU64, found: &AtomicBool, control: &SearchControl) -> Option<Found> {
@@ -244,8 +250,18 @@ impl<'a> Search<'a> {
         let Some(passing) = candidates.get(choices.len()) else {
             let entries: Vec<usize> = choices.iter().map(|c| c.entry).collect();
             let layout = self.secrets.layout();
-            let (indices, tagged) = place(layout.commitments, layout.pins, &entries)?;
-            let arrangements = count_arrangements(layout.commitments, layout.pins, &entries, &tagged);
+            let (indices, tagged, arrangements) = match &self.shape {
+                Some(shape) => {
+                    let fit = shape.fit(layout.commitments, &entries)?;
+                    let arrangements = shape.arrangements(layout.commitments, &entries, &fit.tagged, self.cap);
+                    (fit.numbers, fit.tagged, arrangements)
+                }
+                None => {
+                    let (indices, tagged) = place(layout.commitments, layout.pins, &entries)?;
+                    let arrangements = count_arrangements(layout.commitments, layout.pins, &entries, &tagged);
+                    (indices, tagged, arrangements)
+                }
+            };
             return (arrangements <= self.cap).then_some((indices, tagged, arrangements));
         };
         for candidate in passing {
@@ -296,13 +312,18 @@ impl<'a> Search<'a> {
             groups.push(group);
         }
 
-        // The ordinary signature first, then the positions' groups, the last position's first: the script takes the
-        // first position's from the top of the stack.
+        // The ordinary signature first, then in a lock with tags the tag of each group, then the positions' items, the
+        // last position's first: the script takes the first position's from the top of the stack.
         let last_digest = contexts
             .preimage(layout.positions())
             .map(|preimage| preimage.digest(hit.locktime))
             .ok_or_else(inconsistent)?;
         let mut witness = vec![self.secrets.sign(&last_digest)?];
+        if self.shape.is_some() {
+            for tagged in hit.tagged.iter() {
+                witness.push(self.secrets.tag(*tagged).ok_or_else(inconsistent)?.to_vec());
+            }
+        }
         witness.extend(std::mem::take(&mut *groups).into_iter().rev().flatten());
         witness.push(self.secrets.script().to_vec());
 
@@ -867,7 +888,7 @@ mod tests {
 
     #[test]
     fn a_search_stopped_as_it_finds_a_spend_releases_nothing() -> TestResult {
-        let layout = LockLayout { commitments: 79, pins: 0, lengths: vec![59] };
+        let layout = LockLayout { commitments: 79, pins: 0, lengths: vec![59], tags: None };
         let secrets = LockSecrets::derive(&[32; 32], &layout)?;
         let control = SearchControl::new();
         assert!(find_spend(&secrets, &spending(), 0, COIN, &control).is_ok());

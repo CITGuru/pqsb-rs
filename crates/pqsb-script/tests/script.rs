@@ -140,22 +140,22 @@ fn scripts_match_espressos_builder_beyond_the_published_layouts() -> TestResult 
             "60ab9764b3f209fa83f7f981941cf10c7bee76e4fa5677379d6a5542f6db6178",
         ),
         (
-            LockLayout { commitments: 10, pins: 0, lengths: vec![58] },
+            LockLayout { commitments: 10, pins: 0, lengths: vec![58], tags: None },
             272,
             "b5c12bdf978bda94e97a9fc82395778b55be1a5718b4987bd29a01cd97926ce7",
         ),
         (
-            LockLayout { commitments: 2, pins: 0, lengths: vec![59] },
+            LockLayout { commitments: 2, pins: 0, lengths: vec![59], tags: None },
             100,
             "a06c41cc9c223b21e013c7803dd011b93dc12c8e65378c25f721fde6a0d3b705",
         ),
         (
-            LockLayout { commitments: 6, pins: 1, lengths: vec![59, 59] },
+            LockLayout { commitments: 6, pins: 1, lengths: vec![59, 59], tags: None },
             214,
             "97bfd6b3302f74fa8c240566920337ea9adf5083d3a4dee9a490943deca2413e",
         ),
         (
-            LockLayout { commitments: 141, pins: 0, lengths: vec![58] },
+            LockLayout { commitments: 141, pins: 0, lengths: vec![58], tags: None },
             3_092,
             "f9272005099251ba86ca43ffb20edac9e2c9864e057f3456f8f8fe30076bbe39",
         ),
@@ -210,11 +210,11 @@ fn a_lock_that_could_never_be_spent_is_refused() -> TestResult {
     assert_eq!(read_lock_script(&no_point), Err(ScriptError::NotALock));
 
     for (commitments, pins, positions) in [(4, 2, 2), (10, 4, 4), (16, 6, 6)] {
-        let unspendable = LockLayout { commitments, pins, lengths: vec![59; positions] };
+        let unspendable = LockLayout { commitments, pins, lengths: vec![59; positions], tags: None };
         assert!(matches!(unspendable.validate(), Err(ScriptError::Layout(_))));
         assert!(matches!(build_lock_script(&lock(unspendable)), Err(ScriptError::Layout(_))));
     }
-    assert!(build_lock_script(&lock(LockLayout { commitments: 5, pins: 2, lengths: vec![59; 2] })).is_ok());
+    assert!(build_lock_script(&lock(LockLayout { commitments: 5, pins: 2, lengths: vec![59; 2], tags: None })).is_ok());
     Ok(())
 }
 
@@ -241,10 +241,80 @@ fn layouts_bitcoin_would_refuse_are_refused() -> TestResult {
     let short = Lock { commitments: lock(level_80.clone()).commitments[..78].to_vec(), key: KEY, layout: level_80 };
     assert!(build_lock_script(&short).is_err());
 
-    let level_87 = LockLayout { commitments: 88, pins: 6, lengths: [&[55][..], &[59; 7]].concat() };
+    let level_87 = LockLayout { commitments: 88, pins: 6, lengths: [&[55][..], &[59; 7]].concat(), tags: None };
     assert_eq!(level_87.operations(), MAX_SCRIPT_OPERATIONS);
     let script = build_lock_script(&lock(level_87.clone()))?;
     assert_eq!(script.len(), 2_176);
     assert_eq!(read_lock_script(&script)?.layout, level_87);
     Ok(())
+}
+
+/// Scripts of Espresso's builder of the lock with tags (`qsb2.p2wsh_tags.script_of` at 3580b12) at each of its ten
+/// levels, by their bytes and SHA-256, with the cap it publishes for each. Commitment `i` is the first 20 bytes of
+/// SHA-256 of `pqsb-rs tags vector` and the byte `i`; their builder takes them top of the stack first.
+#[test]
+fn scripts_of_the_lock_with_tags_match_espressos_builder_at_every_level() -> TestResult {
+    use bitcoin::hashes::{Hash, sha256};
+    for (level, bytes, hash, cap) in [
+        (64, 2_686, "d833b8b13ea28e392e13005ec4b8f4c76c496113c5a85e3d2a8f05bd1cc36b0f", 1),
+        (72, 2_686, "1ead2e3447489d85ff0a023d4cd335edac8d887f7e457af5c37a07515f561062", 1),
+        (77, 2_036, "d0549d4da05a49828168f0b87eef58f30306ef5aa676ed4245dc17f0380068e2", 4),
+        (79, 2_686, "c92ecb8a6a7411b420e620a783abb03b8aaa7bd3bf564a2009fb5da025191a6a", 2),
+        (80, 2_686, "ac6b36fb2105d3bf0a7954cc28d5e34aa4810ae4a790aae6513ce383b1563dc8", 1),
+        (85, 2_036, "39cf8469c805684459e4aec3b875eeb1862632fdfa3dd15ad2cafecfc91c02d6", 4),
+        (87, 2_686, "a9502734e1b4f040b3132905687c5ff0335d742619c2c6a88ff56779a05f8bb1", 2),
+        (88, 2_686, "473497ee58b58372d1d1f14f6d4eb1b9d89bb65e4e4d616c9af25893d7e457eb", 1),
+        (93, 2_036, "24ba33972815d8f1c60f1b9694875293c2ad1e7a71bce252f6671e69b8048217", 4),
+        (95, 2_686, "ba6577671c361940dac4761444609fa20194f8ad0c1c163c1c8d4011ac483b51", 2),
+    ] {
+        let layout = LockLayout::tags_level(level).ok_or("no such level")?;
+        let commitments = (0..layout.commitments)
+            .map(|i| {
+                let seed = [&b"pqsb-rs tags vector"[..], &[u8::try_from(i)?]].concat();
+                Ok(<[u8; 20]>::try_from(&sha256::Hash::hash(&seed).to_byte_array()[..20])?)
+            })
+            .collect::<Result<Vec<_>, Box<dyn std::error::Error>>>()?;
+        let lock = Lock { commitments, key: KEY, layout: layout.clone() };
+        let script = build_lock_script(&lock)?;
+        assert_eq!(sha256_hex(&script), hash, "level {level}");
+        assert_eq!(script.len(), bytes, "level {level}");
+        assert_eq!(layout.script_bytes(), bytes, "level {level}");
+        assert_eq!(layout.operations(), MAX_SCRIPT_OPERATIONS, "level {level}");
+        assert_eq!(layout.max_arrangements(), cap, "level {level}");
+        assert_eq!(layout.witness_items(), if layout.positions() == 8 { 44 } else { 49 }, "level {level}");
+        assert_eq!(read_lock_script(&script)?, lock, "level {level}");
+    }
+    assert_eq!(LockLayout::tags_level_80(), LockLayout::tags_level(80).ok_or("no level 80")?);
+    assert!(LockLayout::tags_level(81).is_none());
+    assert_eq!(LockLayout::level_80().max_arrangements(), 120);
+    Ok(())
+}
+
+#[test]
+fn a_schedule_that_names_no_layout_is_refused() {
+    let with = |schedule: &str, joins: &str, positions: usize| LockLayout {
+        commitments: 113,
+        pins: 0,
+        lengths: vec![59; positions],
+        tags: Some(pqsb_script::TagGroups { schedule: schedule.into(), joins: joins.into() }),
+    };
+    assert!(with("AllBlCllllf", "422", 8).validate().is_ok());
+    for (schedule, joins, positions) in [
+        ("AllBlCllllf", "422", 9),  // a position with no lookup
+        ("AllBlCllllf", "42", 8),   // a group with no join
+        ("AllBlCllllf", "4222", 8), // a join with no group
+        ("AllBlCllllf", "522", 8),  // no such join
+        ("BllAlCllllf", "422", 8),  // groups out of order
+        ("AllAlCllllf", "422", 8),  // a group twice
+        ("AllBlClllf", "422", 7),   // a group's lookup missing
+        ("lAllBlClllf", "422", 8),  // a lookup before any group
+        ("AllBlCllllx", "422", 8),  // an event that isn't one
+        ("ffffffff", "", 8),        // no groups at all
+    ] {
+        assert!(with(schedule, joins, positions).validate().is_err(), "{schedule} {joins}");
+    }
+    assert!(LockLayout { pins: 1, ..with("AllBlCllllf", "422", 8) }.validate().is_err());
+    assert!(LockLayout { commitments: 10, ..with("AllBlCllllf", "422", 8) }.validate().is_err());
+    assert_eq!(with("x", "2", 1).operations(), usize::MAX);
+    assert_eq!(with("x", "2", 1).script_bytes(), usize::MAX);
 }
