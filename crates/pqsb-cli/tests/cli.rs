@@ -76,13 +76,26 @@ fn a_wallet_hands_out_a_new_address_each_time_and_lists_them() -> TestResult {
         assert!(text(main.stderr)?.starts_with("warning: the main network"));
     }
 
+    // A lock with tags takes the next index: another lock, and another address, than the one with pins there.
+    let tags_seed = derive_lock_seed_from_phrase(PHRASE, "", &lock_path(1, 0, false, 2)?)?;
+    let with_tags =
+        build_lock_address(Network::Testnet4, LockSecrets::derive(&tags_seed, &LockLayout::tags_level_80())?.script());
+    assert_ne!(with_tags, lock_of_phrase(1, 2, Network::Testnet4)?);
+    let tags = pqsb(&home, &["address", "--kind", "tags"], "")?;
+    assert!(tags.status.success());
+    assert_eq!(text(tags.stdout)?, format!("{with_tags}\n"));
+    assert_eq!(text(tags.stderr)?, "lock m/7773'/1'/0'/0'/2'\n");
+    assert!(!pqsb(&home, &["address", "--kind", "pines"], "")?.status.success());
+
     let list = pqsb(&home, &["list"], "")?;
     assert!(list.status.success());
-    let expected: String = (0..2)
+    let mut expected: String = (0..2)
         .map(|index| {
-            Ok(format!("m/7773'/1'/0'/0'/{index}'\t{}\tunsigned\n", lock_of_phrase(1, index, Network::Testnet4)?))
+            let address = lock_of_phrase(1, index, Network::Testnet4)?;
+            Ok(format!("m/7773'/1'/0'/0'/{index}'\t{address}\tunsigned\tpins\n"))
         })
         .collect::<Result<_, Box<dyn std::error::Error>>>()?;
+    expected.push_str(&format!("m/7773'/1'/0'/0'/2'\t{with_tags}\tunsigned\ttags\n"));
     assert_eq!(text(list.stdout)?, expected);
 
     let none = pqsb(&home, &["list", "--network", "regtest"], "")?;

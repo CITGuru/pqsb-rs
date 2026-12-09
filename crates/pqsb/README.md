@@ -5,14 +5,14 @@ Quantum-safe Bitcoin locks (PQSB-segwit), the signer's side: hash-based one-time
 A lock is an ordinary P2WSH address. This crate derives a lock from a seed, searches for its spend, and keeps the record that stops it signing twice.
 
 > **Experimental and unaudited. Use testnet coins only.**
-> An independent implementation of [Espresso Systems' PQSB](https://github.com/EspressoSystems/PQSB), written from their paper. It is not affiliated with or endorsed by Espresso Systems and contains none of their code. Key derivation from a seed is this crate's own unreviewed design and may change.
+> An independent implementation of [Espresso Systems' PQSB](https://github.com/EspressoSystems/PQSB), written from their paper. It is not affiliated with or endorsed by Espresso Systems. Key derivation from a seed is this crate's own unreviewed design and may change.
 
 ## Before you use it
 
 - **A lock signs once.** A second, different spend reveals more of its secrets. `spend_lock` records a spend before returning it and refuses a second, different one.
 - **One deposit per address**, and **one lock per transaction**.
 - **No fee bumping.** Any change to the transaction is a different spend.
-- **Signing takes minutes** at level 80 (about 3.7 billion expected tries on CPU), and a spend is about 1,060 vB.
+- **Signing takes minutes** at level 80 (about 3.7 billion expected tries on CPU), and a spend is about 1,060 vB. The newer lock with tags (`LockLayout::tags_level_80()`, `Wallet::next_tags_address()`) signs in seconds, for a spend of about 1,180 vB. It is a different address, and less tried.
 
 ## The wallet
 
@@ -20,7 +20,7 @@ The `wallet` feature gives a folder-backed `Wallet`: a seed phrase, the addresse
 
 ```toml
 [dependencies]
-pqsb = { version = "0.1", features = ["wallet"] }
+pqsb = { version = "0.2", features = ["wallet"] }
 bitcoin = "0.32"
 ```
 

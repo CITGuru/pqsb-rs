@@ -3,7 +3,7 @@ resolver = "3"
 members = ["crates/pqsb-script", "crates/pqsb", "crates/pqsb-cli"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.94.1"
 license = "MIT"
@@ -13,7 +13,7 @@ keywords = ["bitcoin", "post-quantum", "script", "signature", "pqsb"]
 categories = ["cryptography::cryptocurrencies"]
 
 [workspace.dependencies]
-pqsb-script = { version = "0.1.0", path = "crates/pqsb-script" }
+pqsb-script = { version = "0.2.0", path = "crates/pqsb-script" }
 thiserror = "2.0.21"
 bitcoin = { version = "0.32.102", default-features = false, features = ["std"] }
 bitcoinconsensus = "0.106.0"

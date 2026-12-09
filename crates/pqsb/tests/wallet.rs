@@ -216,3 +216,36 @@ fn the_wallet_s_files_are_their_owner_s_only() -> TestResult {
     }
     Ok(())
 }
+
+#[test]
+fn a_wallet_hands_out_and_spends_a_lock_with_tags() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let net = Network::Testnet4;
+    let phrase = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about";
+    let wallet = Wallet::restore(folder.path(), net, phrase, "", 0)?;
+    let pins = wallet.next_address()?;
+    let tags = wallet.next_tags_address()?;
+    assert_ne!(pins, tags);
+
+    let issued = wallet.addresses()?;
+    let [first, second] = issued.as_slice() else { return Err("two addresses".into()) };
+    assert_eq!((first.position.index, second.position.index), (0, 1));
+    assert_eq!(wallet.layout_of(first)?, pqsb::LockLayout::level_80());
+    assert_eq!(wallet.layout_of(second)?, pqsb::LockLayout::tags_level_80());
+    let custom = wallet.reserve_address(0, false, None, &layout(59))?;
+    assert!(matches!(wallet.layout_of(&custom), Err(Error::Wallet(_))));
+    // Naming the tags lock's index again gives its address, and the lock with pins there is refused.
+    assert_eq!(wallet.reserve_address(0, false, Some(1), &pqsb::LockLayout::tags_level_80())?.address, tags);
+    assert!(matches!(wallet.reserve_address(0, false, Some(1), &pqsb::LockLayout::level_80()), Err(Error::Wallet(_))));
+
+    // `spend` finds the kind from the address: the real level-80 lock with tags, seconds of search.
+    let script = tags.parse::<Address<_>>()?.require_network(net)?.script_pubkey();
+    let funding = spending(vec![input(7)], vec![TxOut { value: Amount::from_sat(COIN), script_pubkey: script }]);
+    let to = Address::from_script(&output(COIN, 3).script_pubkey, net)?.to_string();
+    let signed = wallet.spend(&funding, 0, &to, Amount::from_sat(2_400), &SearchControl::new())?;
+    let secrets = wallet.lock_secrets(second.position, &pqsb::LockLayout::tags_level_80())?;
+    assert!(core_accepts(&secrets, &signed, 0, COIN));
+    let most = wallet.max_spend_vsize(&to, &pqsb::LockLayout::tags_level_80())?;
+    assert!(signed.vsize() as u64 <= most && most <= 1_185, "{} vB of at most {most}", signed.vsize());
+    Ok(())
+}

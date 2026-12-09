@@ -24,7 +24,7 @@ fn sweep() -> impl Iterator<Item = LockLayout> {
             (0..=180usize).flat_map(move |commitments| {
                 [vec![59; positions], [&[30][..], &vec![56; positions - 1]].concat()]
                     .into_iter()
-                    .map(move |lengths| LockLayout { commitments, pins, lengths })
+                    .map(move |lengths| LockLayout { commitments, pins, lengths, tags: None })
             })
         })
     })
@@ -82,11 +82,14 @@ fn a_script_one_byte_past_the_relay_limit_is_refused_by_the_layout_itself() {
 #[test]
 fn the_published_layouts_have_the_sizes_of_their_scripts() {
     assert_eq!(LockLayout::level_80().script_bytes(), 1_985);
-    assert_eq!(LockLayout { commitments: 88, pins: 6, lengths: [&[55][..], &[59; 7]].concat() }.script_bytes(), 2_176);
-    assert_eq!(LockLayout { commitments: 141, pins: 0, lengths: vec![58] }.script_bytes(), 3_092);
-    assert_eq!(LockLayout { commitments: 2, pins: 0, lengths: vec![59] }.script_bytes(), 100);
     assert_eq!(
-        LockLayout { commitments: usize::MAX, pins: usize::MAX, lengths: vec![255; 3] }.script_bytes(),
+        LockLayout { commitments: 88, pins: 6, lengths: [&[55][..], &[59; 7]].concat(), tags: None }.script_bytes(),
+        2_176
+    );
+    assert_eq!(LockLayout { commitments: 141, pins: 0, lengths: vec![58], tags: None }.script_bytes(), 3_092);
+    assert_eq!(LockLayout { commitments: 2, pins: 0, lengths: vec![59], tags: None }.script_bytes(), 100);
+    assert_eq!(
+        LockLayout { commitments: usize::MAX, pins: usize::MAX, lengths: vec![255; 3], tags: None }.script_bytes(),
         usize::MAX
     );
 }

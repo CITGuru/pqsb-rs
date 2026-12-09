@@ -1,6 +1,6 @@
 # Workspace architecture, safety boundaries and record durability
 
-This guide introduces how `pqsb-rs` is structured to keep a **stateful one-time signature scheme** safe in practice—covering crate boundaries, the signed-once gate, crash-safe on-disk durability, memory zeroization, and what the CLI trusts when talking to an Esplora server.
+This guide introduces how `pqsb-rs` is structured to keep a **stateful one-time signature scheme** safe in practice—covering crate boundaries, the signed-once gate, crash-safe on-disk durability, memory zeroization, what the CLI trusts when talking to an Esplora server, and how both lock kinds share the same safety boundaries.
 
 ## Why this architecture looks the way it does
 
@@ -21,10 +21,10 @@ Across the entire workspace, `unsafe_code`, `clippy::unwrap_used`, and `clippy::
 ## 1. Crate boundaries and feature gates
 
 ```text
-pqsb-script   (public only: LockLayout, Lock, build/read_lock_script, P2WSH output & address)
+pqsb-script   (public only: LockLayout, TagGroups, Lock, build/read_lock_script, P2WSH output & address)
      ▲
      │ re-exported in full
-   pqsb       (LockSecrets, find_spend [pub(crate)], spend_lock, SpendRecord, MemoryRecord)
+   pqsb       (LockSecrets, find_spend [pub(crate)], tags fit [pub(crate)], spend_lock, SpendRecord, MemoryRecord)
      │         ├─ bip32           hardened derivation (m/7773'/...)
      │         ├─ bip39           English BIP-39 phrases (implies bip32)
      │         ├─ file-record     one-file-per-lock FileRecord
@@ -36,7 +36,7 @@ pqsb-script   (public only: LockLayout, Lock, build/read_lock_script, P2WSH outp
 ```
 
 - **`pqsb-script`** depends only on `bitcoin` and `thiserror`. Explorers, watch-only trackers, and script verifiers can depend on `pqsb-script` alone without linking any secret-handling code.
-- **`pqsb`** keeps `find_spend` (`crates/pqsb/src/spend.rs`) crate-private. The sole public function that returns a spend is `spend_lock` (`crates/pqsb/src/record/mod.rs`), which requires a `&mut dyn SpendRecord`.
+- **`pqsb`** keeps both `find_spend` (`crates/pqsb/src/spend.rs`) and the tag-group fitter (`crates/pqsb/src/tags.rs`) crate-private. The sole public function that returns a spend is `spend_lock` (`crates/pqsb/src/record/mod.rs`), which requires a `&mut dyn SpendRecord`.
 - **`pqsb-cli`** wraps `pqsb`'s `Wallet` API and adds an Esplora client (`crates/pqsb-cli/src/chain.rs`).
 
 ---
@@ -101,7 +101,7 @@ The Rust `Wallet` (`crates/pqsb/src/wallet.rs`) and `pqsb-cli` share the exact s
 ├── passphrase        # 0o600, optional plain-text BIP-39 passphrase (only created if non-empty)
 ├── fingerprint       # 0o600, SHA-256 over a reserved path's lock seed; detects phrase/passphrase tampering
 ├── first-index       # 0o600, optional floor index in restored wallets (refuses indexes below it)
-├── <network>.locks   # 0o600, append-only log: `<account> <chain> <index> <address>` per issued lock
+├── <network>.locks   # 0o600, append-only log: `<account> <chain> <index> <address>` per issued lock (either kind)
 ├── held              # 0o600, empty file locked via OS file lock to serialize address allocation & init
 └── record/           # 0o700, `FileRecord` directory containing one `<lock_hex>.json` per signed lock
 ```
@@ -111,9 +111,10 @@ Key wallet invariants:
 - **Tamper detection (`fingerprint`):** On creation, the wallet computes `SHA256("pqsb-rs wallet fingerprint v1" ‖ lock_seed(m/7773'/0'/2147483647'/1'/2147483647'))` and writes it to `fingerprint`. Every secret read verifies `phrase` and `passphrase` against `fingerprint` before deriving any lock, preventing silent address mismatch if either file is edited, removed, or swapped.
 - **Restored-wallet index floor (`first-index`):** Restoring a phrase does **not** restore `record/`. `Wallet::restore` and `pqsb init --phrase-file` require a `first_unused_index` / `--first-index` floor, persisted in `first-index`. Any request to issue, derive, or spend below that index is refused, and a damaged or unreadable `first-index` fails closed rather than defaulting to `0`.
 - **Safe address allocation (`held`, `<network>.locks`):**
-  - Concurrent `init`, `next_address`, `reserve_address`, and `addresses` calls serialize on an OS file lock on `held`.
+  - Concurrent `init`, `next_address`, `next_tags_address`, `reserve_address`, and `addresses` calls serialize on an OS file lock on `held`.
   - A trailing partial line left by a crash in `<network>.locks` (missing `\n`) was never returned to any caller; reads ignore it and the next write truncates it before appending and syncing both file and directory.
   - Automatic allocation skips indexes already issued on any other test network (since `testnet`, `testnet4`, `signet`, and `regtest` all share SLIP-44 coin `1'`), and skips any index that already has a `record/` entry.
+- **Lock kind detection (no schema change):** `<network>.locks` keeps the same four fields for locks with pins and locks with tags, so a `0.1.0` wallet folder reads unchanged. `Wallet::layout_of` determines the kind by deriving both level-80 locks at the address's position and matching addresses; `Wallet::spend` and the CLI's `--from` do the same, and any address matching neither is refused.
 - **Destination safety (`Wallet::spend`):** Before signing, `Wallet::spend` refuses a zero fee, a fee exceeding half the funding output, dust outputs, and any destination that matches the lock being spent *or* any other issued lock of the wallet that already has a `record/` entry.
 - **No secrets on the command line:** Secrets (`phrase`, `passphrase`, `--seed-file`) are never accepted as CLI arguments and are read into fixed-capacity `Zeroizing<String>` buffers (capped at `4,094` bytes so the buffer never reallocates and leaves copies behind).
 
@@ -139,6 +140,26 @@ Key wallet invariants:
 | **What the server learns** | Queried addresses, txids, and client IP. Passing `--coin` and `--amount` avoids all lookup requests; omitting `--broadcast` keeps signing completely offline. |
 | **What `pqsb-cli` verifies** | `Server::amount` fetches the full funding transaction (`/tx/<txid>/hex`), verifies `tx.compute_txid() == outpoint.txid`, verifies `output.script_pubkey` matches the lock's P2WSH script, and checks that the UTXO list's amount matches that transaction output. `Server::broadcast` verifies the server returns the exact expected `tx.compute_txid()`. Unconfirmed UTXOs are rejected by default, and multiple UTXOs at one address require explicit `--coin` selection. |
 | **What remains trusted** | Whether a coin is currently unspent and confirmed on the best chain. A dishonest server cannot steal funds directly, but could trick the signer into consuming a lock's one-time signature on a nonexistent or already-spent outpoint. |
+
+---
+
+## 7. Two kinds of lock, one gate
+
+A level-80 lock is either a lock with pins (`LockLayout::level_80()`, the default) or a lock with tags over groups (`LockLayout::tags_level_80()`). The kind lives entirely in the layout: `LockLayout::tags` is `None` for pins and `Some(TagGroups { schedule, joins })` for tags. Nothing in the library types or on-disk wallet format carries a separate kind flag.
+
+| Concern | Where it lives | Shared across both kinds? |
+|---|---|---|
+| **Script, reader, size & relay limits** | `pqsb-script` (`crates/pqsb-script/src/lib.rs`) | No—each kind has its own builder branch; `read_lock_script` tries pins, then tags, and accepts only a byte-exact rebuild |
+| **Scalar derivation** | `crates/pqsb/src/secrets.rs` | No—the pins stream is unchanged, while a tags layout appends its schedule and joins to the draw prefix so one seed yields unrelated locks |
+| **Search loop & prefilter** | `crates/pqsb/src/spend.rs` | Yes |
+| **Candidate acceptance** | Pins: `spend.rs`; tags: `crates/pqsb/src/tags.rs` (`Shape::fit`, `Shape::arrangements`, crate-private) | No |
+| **Signed-once gate & record** | `spend_lock`, `SpendRecord` | Yes—records are keyed by `SHA256(script)`, and the two kinds produce distinct scripts |
+| **Wallet folder** | `crates/pqsb/src/wallet.rs` | Yes (see section 4) |
+
+Two safety properties follow from this layout:
+
+- **No second way out:** The tag-group fitter (`tags.rs`) is crate-private just like `find_spend`. A tags witness can only leave the crate through `spend_lock`, after the spend is committed to `SpendRecord`.
+- **Signer-enforced arrangement cap (`max_arrangements`):** A candidate hit is accepted only if its openings can be arranged in at most `LockLayout::max_arrangements()` ways. Bitcoin Script cannot enforce this bound, so neither can `consensus-check`: a signer that ignored the cap would still produce a script-valid spend, but with less forgery resistance than the security level claims. For pins the cap is `(positions - pins)!` (`120` at level 80); for tags it is `1` (the strictest value, also used for custom tags layouts), except for the two published group shapes with a larger cap (`2` for `AlBllCllllf`/`224` and `4` for `AllBlClllllf`/`424`).
 
 ---
 

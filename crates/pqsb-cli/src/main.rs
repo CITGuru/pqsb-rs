@@ -152,6 +152,31 @@ struct PlaceArgs {
     /// wallet's phrase: one seed is one lock
     #[arg(long, value_name = "FILE", conflicts_with_all = ["index", "account", "change"])]
     seed_file: Option<PathBuf>,
+    /// The kind of lock: `pins` [the default], or `tags`, which signs in seconds, not minutes, makes a spend about
+    /// 120 vB larger, and is the newer and less tried of the two. They are different addresses. With --from, the
+    /// kind is found from the address
+    #[arg(long, value_enum, value_name = "KIND")]
+    kind: Option<Kind>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum Kind {
+    Pins,
+    Tags,
+}
+
+impl Kind {
+    fn layout(self) -> LockLayout {
+        match self {
+            Self::Pins => LockLayout::level_80(),
+            Self::Tags => LockLayout::tags_level_80(),
+        }
+    }
+
+    /// The layouts a lock named without its kind may have: with pins first, the default.
+    fn layouts(kind: Option<Self>) -> Vec<LockLayout> {
+        kind.map_or_else(|| vec![Self::Pins.layout(), Self::Tags.layout()], |kind| vec![kind.layout()])
+    }
 }
 
 #[derive(Debug, Args)]
@@ -184,7 +209,8 @@ struct SpendArgs {
     /// The fee, in satoshis
     #[arg(long, value_name = "SATS", conflicts_with = "fee_rate", required_unless_present = "fee_rate")]
     fee: Option<u64>,
-    /// The fee, in satoshis a virtual byte of the largest the spend can be (about 1,060 vB)
+    /// The fee, in satoshis a virtual byte of the largest the spend can be (about 1,060 vB, or 1,180 for a lock with
+    /// tags)
     #[arg(long, value_name = "SATS/VB")]
     fee_rate: Option<f64>,
     /// Let the fee be more than half the coin. Without it, such a fee is refused before the lock signs
@@ -235,7 +261,7 @@ fn main() -> ExitCode {
 
 fn run(cli: &Cli) -> Result<(), Failure> {
     let wallet = Wallet::at(cli.home.as_deref())?;
-    let (net, layout) = (cli.network, LockLayout::level_80());
+    let net = cli.network;
     let server = || server_of(cli.server.as_deref(), net);
     if net == Net::Bitcoin && !matches!(cli.command, Command::Init(_)) {
         eprintln!("warning: the main network. This is experimental and unaudited: funds sent to a lock may be lost");
@@ -252,10 +278,13 @@ fn run(cli: &Cli) -> Result<(), Failure> {
                 eprintln!("a restored phrase comes without its record: don't spend a lock it may have spent before");
             }
         }
-        Command::Address(place) => println!("{}", address(&wallet, net, &layout, place)?),
+        Command::Address(place) => {
+            let layout = place.kind.unwrap_or(Kind::Pins).layout();
+            println!("{}", address(&wallet, net, &layout, place)?);
+        }
         Command::List => list(&wallet, net)?,
         Command::Spend(spend) => {
-            let secrets = find_lock(&wallet, net, &layout, &spend.lock)?;
+            let secrets = find_lock(&wallet, net, &Kind::layouts(spend.lock.place.kind), &spend.lock)?;
             let through = if spend.broadcast { Some(server()?) } else { None };
             let coin = match (spend.coin, spend.amount) {
                 (Some(outpoint), Some(amount)) => Coin { outpoint, amount },
@@ -278,7 +307,7 @@ fn run(cli: &Cli) -> Result<(), Failure> {
             }
             let mut tx = read_transaction(&sign.tx)?;
             check_unsigned(&tx, sign.input)?;
-            let secrets = find_lock(&wallet, net, &layout, &sign.lock)?;
+            let secrets = find_lock(&wallet, net, &Kind::layouts(sign.lock.place.kind), &sign.lock)?;
             let through = if sign.broadcast { Some(server()?) } else { None };
             let amount = match sign.amount {
                 Some(amount) => amount,
@@ -376,10 +405,17 @@ fn list(wallet: &Wallet, net: Net) -> Result<(), Failure> {
         return Ok(());
     }
     let record = wallet.record()?;
+    let sdk = wallet.sdk(net.into())?;
     for lock in locks {
         let state = if record.read(&lock_name(&lock.address)?)?.is_some() { "signed" } else { "unsigned" };
+        let kind = match sdk.layout_of(&lock) {
+            Ok(layout) if layout.tags.is_some() => "tags",
+            Ok(_) => "pins",
+            Err(pqsb::Error::Wallet(_)) => "other",
+            Err(why) => return Err(why.into()),
+        };
         println!(
-            "{}\t{}\t{state}",
+            "{}\t{}\t{state}\t{kind}",
             lock_path(net.coin(), lock.position.account, lock.position.change, lock.position.index)?,
             lock.address
         );
@@ -387,29 +423,39 @@ fn list(wallet: &Wallet, net: Net) -> Result<(), Failure> {
     Ok(())
 }
 
-fn find_lock(wallet: &Wallet, net: Net, layout: &LockLayout, lock: &LockArgs) -> Result<LockSecrets, Failure> {
+/// The lock the arguments name, in the first of `layouts` whose address is the one given with --from, or in the
+/// first of them when no address is given.
+fn find_lock(wallet: &Wallet, net: Net, layouts: &[LockLayout], lock: &LockArgs) -> Result<LockSecrets, Failure> {
     let args = &lock.place;
-    let secrets = if let Some(file) = &args.seed_file {
-        LockSecrets::derive(&*read_seed(file)?, layout)?
-    } else {
-        let place = match (&lock.from, args.index) {
-            (_, Some(index)) => Place { account: args.account.unwrap_or(0), change: args.change, index },
-            (Some(from), None) => {
-                let known = wallet.locks(net.into())?;
-                let found = known.iter().find(|known| known.address == *from).ok_or_else(|| {
-                    format!("{from} isn't an address this wallet handed out on {}: see `pqsb list`", net.name())
-                })?;
-                found.position
-            }
+    // A seed on standard input is read once, whatever the layouts tried.
+    let seed = args.seed_file.as_deref().map(read_seed).transpose()?;
+    let place = match (&seed, &lock.from, args.index) {
+        (Some(_), _, _) => None,
+        (None, _, Some(index)) => Some(Place { account: args.account.unwrap_or(0), change: args.change, index }),
+        (None, Some(from), None) => {
+            let known = wallet.locks(net.into())?;
+            let found = known.iter().find(|known| known.address == *from).ok_or_else(|| {
+                format!("{from} isn't an address this wallet handed out on {}: see `pqsb list`", net.name())
+            })?;
+            Some(found.position)
+        }
+        (None, None, None) => return Err("say which lock: --from ADDRESS, --index N or --seed-file FILE".into()),
+    };
+    let mut others = Vec::with_capacity(layouts.len());
+    for layout in layouts {
+        let secrets = match (&seed, place) {
+            (Some(seed), _) => LockSecrets::derive(seed, layout)?,
+            (None, Some(place)) => wallet.sdk(net.into())?.lock_secrets(place, layout)?,
             (None, None) => return Err("say which lock: --from ADDRESS, --index N or --seed-file FILE".into()),
         };
-        wallet.sdk(net.into())?.lock_secrets(place, layout)?
-    };
-    let address = build_lock_address(net.into(), secrets.script());
-    match &lock.from {
-        Some(from) if *from != address => Err(format!("{from} isn't that lock's address, which is {address}").into()),
-        _ => Ok(secrets),
+        let address = build_lock_address(net.into(), secrets.script());
+        match &lock.from {
+            Some(from) if *from != address => others.push(address),
+            _ => return Ok(secrets),
+        }
     }
+    let from = lock.from.as_deref().unwrap_or_default();
+    Err(format!("{from} isn't that lock's address, which is {}", others.join(", or with tags ")).into())
 }
 
 fn send(
@@ -621,7 +667,7 @@ mod tests {
     }
 
     fn place_args(index: Option<u32>) -> PlaceArgs {
-        PlaceArgs { index, account: None, change: false, seed_file: None }
+        PlaceArgs { index, account: None, change: false, seed_file: None, kind: None }
     }
 
     fn lock_args(from: Option<&str>, index: Option<u32>) -> LockArgs {
@@ -755,10 +801,40 @@ mod tests {
         let third = build_lock_address(Network::Testnet4, LockSecrets::derive(&seed, &layout)?.script());
         assert_eq!(address(&wallet, Net::Testnet4, &layout, &place_args(None))?, third);
         assert!(address(&wallet, Net::Testnet4, &layout, &place_args(Some(2))).is_err());
-        assert!(find_lock(&wallet, Net::Testnet4, &layout, &lock_args(None, Some(0))).is_err());
+        assert!(find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(None, Some(0))).is_err());
         let other = PlaceArgs { account: Some(1), ..place_args(None) };
         address(&wallet, Net::Testnet4, &layout, &other)?;
         assert_eq!(wallet.locks(Network::Testnet4)?.iter().map(|lock| lock.position.index).collect::<Vec<_>>(), [3, 3]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_lock_named_by_its_address_is_found_in_its_kind() -> TestResult {
+        let (_folder, wallet) = restored()?;
+        let net = Net::Testnet4;
+        let pins = address(&wallet, net, &Kind::Pins.layout(), &place_args(None))?;
+        let tags = address(&wallet, net, &Kind::Tags.layout(), &place_args(None))?;
+        assert_ne!(pins, tags);
+
+        let either = Kind::layouts(None);
+        assert_eq!(either, [LockLayout::level_80(), LockLayout::tags_level_80()]);
+        let found = find_lock(&wallet, net, &either, &lock_args(Some(&tags), None))?;
+        assert!(found.lock().layout.tags.is_some());
+        assert_eq!(build_lock_address(net.into(), found.script()), tags);
+        let found = find_lock(&wallet, net, &either, &lock_args(Some(&pins), None))?;
+        assert!(found.lock().layout.tags.is_none());
+
+        // By index alone a lock is the one with pins unless its kind is given.
+        let by_index = find_lock(&wallet, net, &either, &lock_args(None, Some(1)))?;
+        assert!(by_index.lock().layout.tags.is_none());
+        let by_kind = find_lock(&wallet, net, &Kind::layouts(Some(Kind::Tags)), &lock_args(None, Some(1)))?;
+        assert_eq!(build_lock_address(net.into(), by_kind.script()), tags);
+
+        // The wrong kind for an address is refused, as is an address that is neither kind at its index.
+        let wrong = find_lock(&wallet, net, &Kind::layouts(Some(Kind::Pins)), &lock_args(Some(&tags), None));
+        assert!(wrong.is_err());
+        let neither = find_lock(&wallet, net, &either, &lock_args(Some(&pins), Some(1)));
+        assert!(neither.is_err_and(|why| why.to_string().contains("or with tags")));
         Ok(())
     }
 
@@ -767,7 +843,7 @@ mod tests {
         let (_folder, wallet) = restored()?;
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
 
         let high = spend_args(&from, Some(COIN / 2 + 1), None);
         let why = send(&secrets, Net::Testnet4, &high, &coin(), &mut wallet.record()?);
@@ -786,7 +862,7 @@ mod tests {
         let (_folder, wallet) = restored()?;
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
         let refused = |why: Result<Failure, Failure>| why.is_ok_and(|why| why.to_string().contains("the fee is 0 sat"));
 
         for spend in [spend_args(&from, Some(0), None), spend_args(&from, None, Some(0.0))] {
@@ -811,7 +887,7 @@ mod tests {
         let (_folder, wallet) = restored()?;
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
 
         let back = SpendArgs { to: from.clone(), ..spend_args(&from, Some(2_000), None) };
         let paid = SpendArgs { pay: vec![format!("{from}=30000")], ..spend_args(&from, Some(2_000), None) };
@@ -902,9 +978,9 @@ mod tests {
         assert!(wallet.locks(Network::Testnet4)?.is_empty());
 
         let lock = LockArgs { from: Some(expected), place: of_seed() };
-        assert_eq!(find_lock(&wallet, Net::Testnet4, &layout, &lock)?.script(), script);
+        assert_eq!(find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock)?.script(), script);
         let wrong = LockArgs { from: Some(ordinary(Network::Testnet4)), place: of_seed() };
-        assert!(find_lock(&wallet, Net::Testnet4, &layout, &wrong).is_err());
+        assert!(find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &wrong).is_err());
 
         for (name, text) in [("empty", "\n"), ("short", "0707")] {
             std::fs::write(&seed_file, text)?;
@@ -920,7 +996,7 @@ mod tests {
         let first = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
         let second = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
         let find = |from: Option<&str>, index| {
-            find_lock(&wallet, Net::Testnet4, &layout, &lock_args(from, index))
+            find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(from, index))
                 .map(|secrets| build_lock_address(Network::Testnet4, secrets.script()))
         };
 
@@ -930,7 +1006,9 @@ mod tests {
         assert!(find(Some(&second), Some(0)).is_err());
         assert!(find(Some(&ordinary(Network::Testnet4)), None).is_err());
         assert!(find(None, None).is_err());
-        assert!(find_lock(&wallet, Net::Signet, &layout, &lock_args(Some(&first), None)).is_err());
+        assert!(
+            find_lock(&wallet, Net::Signet, std::slice::from_ref(&layout), &lock_args(Some(&first), None)).is_err()
+        );
         Ok(())
     }
 
@@ -940,7 +1018,7 @@ mod tests {
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
         let unspent = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
 
         let tx = send(&secrets, Net::Testnet4, &spend_args(&from, Some(2_000), None), &coin(), &mut wallet.record()?)?;
         assert_eq!(tx.output.first().map(|output| output.value.to_sat()), Some(COIN - 2_000));
@@ -1007,7 +1085,7 @@ mod tests {
         let (_folder, wallet) = restored()?;
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
         let script = build_lock_output(secrets.script());
         let paid = funding(&script);
         let txid = paid.compute_txid();
@@ -1098,7 +1176,7 @@ mod tests {
         let (_folder, wallet) = restored()?;
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
 
         let tx = send(&secrets, Net::Testnet4, &spend_args(&from, None, Some(2.5)), &coin(), &mut wallet.record()?)?;
         let fee = COIN - tx.output.first().map_or(0, |output| output.value.to_sat());
@@ -1124,7 +1202,7 @@ mod tests {
             address(&wallet, Net::Testnet4, &layout, &place_args(None))?,
             address(&wallet, Net::Testnet4, &layout, &place_args(None))?,
         );
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
 
         let spend = SpendArgs {
             pay: vec![format!("{second}=30000"), format!("{third}=20000")],
@@ -1150,7 +1228,7 @@ mod tests {
         let (_folder, wallet) = restored()?;
         let layout = quick_layout();
         let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
-        let secrets = find_lock(&wallet, Net::Testnet4, &layout, &lock_args(Some(&from), None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
 
         let cases = [
             ("a fee past the coin", spend_args(&from, Some(COIN + 1), None)),

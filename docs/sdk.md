@@ -30,7 +30,7 @@ Requires **Rust 1.94.1+**. Add these dependencies to your `Cargo.toml`:
 
 ```toml
 [dependencies]
-pqsb = { version = "0.1", features = ["bip39", "file-record"] }
+pqsb = { version = "0.2", features = ["bip39", "file-record"] }
 bitcoin = { version = "0.32", default-features = false, features = ["std"] }
 zeroize = "1"
 

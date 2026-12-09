@@ -21,7 +21,7 @@ Requires **Rust 1.94.1+** and a **C++ compiler** (the `wallet` feature enables `
 
 ```toml
 [dependencies]
-pqsb = { version = "0.1", features = ["wallet"] }
+pqsb = { version = "0.2", features = ["wallet"] }
 bitcoin = "0.32"
 ```
 
@@ -42,6 +42,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 Creation generates a 24-word phrase and refuses to replace an existing wallet. The phrase is stored in the folder's `phrase` file as plain text: copy it somewhere safe. `Wallet::create_with_passphrase` adds a BIP-39 passphrase. On later runs use `Wallet::open("testnet-wallet", Network::Testnet4)?`.
 
 Call `next_address()` for each new deposit. It saves the index before returning—even when two processes request addresses at the same time—and skips indexes already issued on sibling test networks. Call `addresses()` to list addresses you have already issued.
+
+`next_address()` hands out the lock with pins, which takes minutes to sign. `next_tags_address()` hands out Espresso's newer lock with tags instead: it signs in seconds and its spend is about 120 vB larger, but it has had far less use. Each address is one kind, and `spend` finds which from the address, so nothing else changes.
 
 ## 2. Spend the deposit
 
@@ -110,11 +112,13 @@ Coins at addresses below that index can only be spent from the original folder, 
 | `Wallet::create_with_passphrase(folder, network, passphrase)` | Same, with a BIP-39 passphrase |
 | `Wallet::restore(folder, network, phrase, passphrase, first_unused_index)` | Restore a phrase with a mandatory minimum unused index |
 | `Wallet::open(folder, network)` | Open an existing wallet folder (compatible with `pqsb-cli`) |
-| `wallet.next_address()` | Allocate, persist, and return the next level-80 deposit address |
+| `wallet.next_address()` | Allocate, persist, and return the next level-80 deposit address (the lock with pins) |
+| `wallet.next_tags_address()` | Same, for the level-80 lock with tags |
+| `wallet.layout_of(&issued)` | Which level-80 kind an issued address is: `LockLayout::level_80()` or `LockLayout::tags_level_80()` |
 | `wallet.reserve_address(account, change, index, layout)` | Issue or fetch an address for a specific account, chain, index, or custom layout |
 | `wallet.addresses()` | List all addresses issued on this network |
 | `wallet.max_spend_vsize(recipient, layout)` | Worst-case virtual size (vB) of a single-output spend to `recipient` |
-| `wallet.spend(funding, vout, recipient, fee, control)` | Build, verify, record, and return a level-80 spend |
+| `wallet.spend(funding, vout, recipient, fee, control)` | Build, verify, record, and return a level-80 spend, of either kind |
 | `wallet.spend_with_layout(funding, vout, recipient, fee, layout, control)` | Same, for an address issued with a custom `LockLayout` |
 | `wallet.lock_secrets(position, layout)` | Derive `LockSecrets` at a position (for custom transaction builders) |
 | `wallet.first_index()` | Read the restored-wallet index floor (`0` for newly created wallets) |

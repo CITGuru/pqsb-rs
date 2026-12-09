@@ -146,6 +146,14 @@ impl<'a> Stream<'a> {
             bytes.extend_from_slice(&u32::try_from(n).unwrap_or(u32::MAX).to_be_bytes());
         }
         bytes.extend_from_slice(&layout.lengths);
+        // A lock with tags draws from a stream of its own. A lock with pins adds nothing here: its stream is as it was.
+        if let Some(tags) = &layout.tags {
+            bytes.extend_from_slice(b"tags");
+            for text in [&tags.schedule, &tags.joins] {
+                bytes.push(u8::try_from(text.len()).unwrap_or(u8::MAX));
+                bytes.extend_from_slice(text.as_bytes());
+            }
+        }
         Self { seed, layout: bytes }
     }
 
@@ -261,7 +269,7 @@ mod tests {
             ),
         ];
         for &(level, commitments, pins, lengths, expected) in vectors {
-            let layout = LockLayout { commitments, pins, lengths: lengths.to_vec() };
+            let layout = LockLayout { commitments, pins, lengths: lengths.to_vec(), tags: None };
             let secrets = LockSecrets::derive(&[7; 32], &layout)?;
             assert_eq!(sha256::Hash::hash(secrets.script()).to_string(), expected, "level {level}");
         }

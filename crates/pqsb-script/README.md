@@ -5,11 +5,11 @@ The public side of a quantum-safe Bitcoin lock (PQSB-segwit): its script, its ou
 This crate takes no secret and links no secret-handling code. Use it where only public data is handled, such as a watcher, an indexer or an address checker. To derive a lock from a seed and to spend it, use [`pqsb`](https://crates.io/crates/pqsb), which re-exports everything here.
 
 > **Experimental and unaudited. Use testnet coins only.**
-> An independent implementation of [Espresso Systems' PQSB](https://github.com/EspressoSystems/PQSB), written from their paper. It is not affiliated with or endorsed by Espresso Systems and contains none of their code.
+> An independent implementation of [Espresso Systems' PQSB](https://github.com/EspressoSystems/PQSB), written from their paper. It is not affiliated with or endorsed by Espresso Systems.
 
 ## What it does
 
-- `LockLayout` describes a lock's shape; `LockLayout::level_80()` is the published 80-bit level. Every layout is checked against Bitcoin's consensus and relay limits before it is used.
+- `LockLayout` describes a lock's shape. `LockLayout::level_80()` is the 80-bit lock with pins, and `LockLayout::tags_level_80()` the newer 80-bit lock with tags over groups. Every layout is checked against Bitcoin's consensus and relay limits before it is used.
 - `Lock` is a layout, its commitments and its ordinary secp256k1 key.
 - `build_lock_script` makes a lock's script, and `read_lock_script` reads one back.
 - `build_lock_output` and `build_lock_address` give the P2WSH output script and the address that pay it.
@@ -18,7 +18,7 @@ This crate takes no secret and links no secret-handling code. Use it where only 
 
 ```toml
 [dependencies]
-pqsb-script = "0.1"
+pqsb-script = "0.2"
 bitcoin = "0.32"
 ```
 
@@ -27,7 +27,7 @@ use bitcoin::Network;
 use pqsb_script::{Lock, LockLayout, build_lock_address, build_lock_script, read_lock_script};
 
 // One commitment, one unpinned position, and a valid compressed secp256k1 point (the generator).
-let layout = LockLayout { commitments: 1, pins: 0, lengths: vec![59] };
+let layout = LockLayout { commitments: 1, pins: 0, lengths: vec![59], tags: None };
 let key = [
     0x02, 0x79, 0xbe, 0x66, 0x7e, 0xf9, 0xdc, 0xbb, 0xac, 0x55, 0xa0, 0x62, 0x95, 0xce, 0x87,
     0x0b, 0x07, 0x02, 0x9b, 0xfc, 0xdb, 0x2d, 0xce, 0x28, 0xd9, 0x59, 0xf2, 0x81, 0x5b, 0x16,

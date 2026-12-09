@@ -33,8 +33,10 @@ def der_sig(r, s):
     return bytes([0x30, len(r) + len(s) + 4, 2, len(r)]) + r + bytes([2, len(s)]) + s + b"\x01"
 hash160 = lambda b: hashlib.new("ripemd160", hashlib.sha256(b).digest()).digest()
 
-def lock(seed, commitments, pins, lengths):
+def lock(seed, commitments, pins, lengths, tags=None):
+    """tags: the (schedule, joins) of a lock with tags, whose pins are 0; None for a lock with pins."""
     prefix = b"pqsb-rs/v1" + b"".join(n.to_bytes(4, "big") for n in (commitments, pins, len(lengths))) + bytes(lengths)
+    if tags: prefix += b"tags" + b"".join(bytes([len(text)]) + text.encode() for text in tags)
     def draw(label, index, attempt):
         msg = prefix + bytes([len(label)]) + label + index.to_bytes(4, "big") + attempt.to_bytes(4, "big")
         return int.from_bytes(hmac.new(seed, msg, hashlib.sha512).digest()[:32], "big")
@@ -77,12 +79,14 @@ def lock_seed(phrase, passphrase, path):
 
 
 PHRASE = "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about"
-for coin in (1, 0):
+PINS = (79, 4, [56] + [59] * 8)
+TAGS = (113, 0, [56] + [59] * 7, ("AllBlCllllf", "422"))
+for name, coin, layout in (("pins", 1, PINS), ("pins", 0, PINS), ("tags", 1, TAGS)):
     seed = lock_seed(PHRASE, "", [7773, coin, 0, 0, 0])
-    key, coms = lock(seed, 79, 4, [56] + [59] * 8)
-    print(f"m/7773'/{coin}'/0'/0'/0'")
+    key, coms = lock(seed, *layout)
+    print(f"m/7773'/{coin}'/0'/0'/0', the level-80 lock with {name}")
     print("  lock seed          ", seed.hex())
     print("  ordinary public key", key.hex())
     print("  commitment 0       ", coms[0].hex())
-    print("  commitment 78      ", coms[78].hex())
+    print("  commitment", len(coms) - 1, "     ", coms[-1].hex())
     print("  commitments, hashed", hashlib.sha256(b"".join(coms)).hexdigest())

@@ -119,6 +119,8 @@ Every pseudorandom 256-bit value comes from `draw`, which truncates HMAC-SHA512 
 
 ```text
 prefix = "pqsb-rs/v1" ‖ ser32(N) ‖ ser32(c) ‖ ser32(h) ‖ lengths     # one byte per d_ℓ
+# A lock with tags (c = 0) adds its groups, so it never shares a stream with a lock with pins:
+prefix = prefix ‖ "tags" ‖ byte(len(schedule)) ‖ schedule ‖ byte(len(joins)) ‖ joins
 
 draw(label, index, attempt) =
     HMAC-SHA512(
@@ -209,7 +211,7 @@ An address is fully determined by four inputs:
 1. **Seed phrase** (24-word English BIP-39 mnemonic)
 2. **Passphrase** (`""` if none)
 3. **Derivation path** (`m/7773'/coin'/account'/chain'/index'`)
-4. **Layout** (`LockLayout::level_80()` for `pqsb-cli` and `Wallet::next_address`)
+4. **Layout** (`LockLayout::level_80()`, the lock with pins, for `pqsb address` and `Wallet::next_address`; `LockLayout::tags_level_80()`, the lock with tags, for `pqsb address --kind tags` and `Wallet::next_tags_address`). The same path gives a different address in each kind
 
 A phrase does **not** restore the record of which locks have signed. Any lock restored without its `record/` must be treated as one that may already have signed—which is why `Wallet::restore` and `pqsb init --phrase-file` require a `first_unused_index` / `--first-index` floor and refuse to issue, derive, or spend locks below it.
 
@@ -249,6 +251,19 @@ phrase   abandon abandon abandon abandon abandon abandon abandon abandon abandon
 ```sh
 python3 scripts/derivation_reference.py
 ```
+
+The same phrase and testnet path with `LockLayout::tags_level_80()` (`N = 113`, `c = 0`, `lengths = [56, 59, 59, 59, 59, 59, 59, 59]`, schedule `AllBlCllllf`, joins `422`) give another lock. The lock seed is the same; everything drawn from it differs:
+
+| Field | Testnet (`m/7773'/1'/0'/0'/0'`), lock with tags |
+|---|---|
+| Ordinary public key | `0381d434125cd8c643f7fcaae4abab2b26c0802d8e33f3d513857db4232ba82632` |
+| Commitment 0 | `e4d4526b3948432cbafc82c242de1696a2bf3339` |
+| Commitment 112 | `ca7c1aad52edc8f9adbe7c3ea8dbfda53560caa1` |
+| SHA-256 of all 113 commitments (concatenated) | `cdc3076a81a0786839c5e41d9deb9c13ad315f81fb919bd4fcece148b7e057db` |
+| SHA-256 of lock script | `8df5dcedd5841ba0d2276fd014367bde8f26429467dcedfcd681f8a6bbf108cd` |
+| Address | `tb1q3h6aemw4ssd6p538dlgpgdnmm68jvs55vlwwmlxks8u2dwl3prxs2uvglz` (testnet4) |
+
+The reference script prints this lock's key and commitments too, and `crates/pqsb/tests/tags.rs` holds the crate to them.
 
 *(The reference script stops at the commitments and public key, which are everything `build_lock_script` needs to produce the script hash and Bech32 address.)*
 
