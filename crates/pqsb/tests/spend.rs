@@ -162,6 +162,14 @@ impl SpendRecord for FailingRecord {
     fn write(&mut self, _: &[u8; 32], _: &RecordedSpend) -> Result<(), String> {
         Err("no space left".into())
     }
+
+    fn cancel(&mut self, _: &[u8; 32], _: &[u8; 32]) -> Result<bool, String> {
+        Ok(false)
+    }
+
+    fn cancelled(&self, _: &[u8; 32]) -> Result<Vec<[u8; 32]>, String> {
+        Ok(Vec::new())
+    }
 }
 
 #[test]

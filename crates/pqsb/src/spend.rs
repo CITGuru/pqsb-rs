@@ -74,6 +74,8 @@ pub struct LockSpend {
     /// Distinct opening orderings the script would accept from someone holding only this spend's revealed items.
     pub arrangements: u64,
     pub tries: u64,
+    /// How many of the lock's earlier spends were cancelled ([`crate::cancel_spend`]).
+    pub cancelled: usize,
 }
 
 pub(crate) fn find_spend(
@@ -333,6 +335,7 @@ impl<'a> Search<'a> {
             witness,
             arrangements: hit.arrangements,
             tries: control.tries(),
+            cancelled: 0,
         })
     }
 }

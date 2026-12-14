@@ -40,6 +40,7 @@ pqsb broadcast - < signed.hex
 | `spend` | Builds, signs and prints a spend of one lock's coin; `--broadcast` sends it |
 | `sign` | Signs a transaction built elsewhere at `--input N` |
 | `broadcast` | Sends a signed transaction through the Esplora server |
+| `cancel` | Cancels a signed transaction that was never broadcast, so the lock can sign another (`--multi` on `spend` and `sign` does it while signing) |
 
 ## Before you use it
 

@@ -69,6 +69,7 @@ The network is part of a lock's path—coin `0'` on the main network and `1'` on
 | [`spend`](#spend) | Build, sign, print, and optionally broadcast a single-input spend of a lock's coin |
 | [`sign`](#sign) | Sign one lock input of an unsigned transaction built elsewhere |
 | [`broadcast`](#broadcast) | Broadcast a signed transaction through the Esplora server |
+| [`cancel`](#cancel) | Cancel the transaction a lock signed that was never broadcast, so it can sign another |
 
 ### `init`
 
@@ -121,6 +122,7 @@ Builds the transaction that spends a lock's coin, signs it, and prints it in hex
 | `--amount SATS` | What the coin is worth. It needs `--coin`, and with both the server isn't asked about the coin |
 | `--allow-high-fee` | Lets the fee be more than half the coin, which is refused without it |
 | `--broadcast` | Sends the signed transaction through the server once it is printed |
+| `--multi` | Signs even if the lock signed another transaction that was never broadcast, cancelling that one ([`cancel`](#cancel)) |
 
 How the coin is found:
 
@@ -142,6 +144,7 @@ Signs a transaction built elsewhere, for any shape `spend` doesn't build: severa
 | `--input N` | Which of the transaction's inputs spends the lock's coin, `0` unless given |
 | `--amount SATS` | What the lock's coin is worth. Without it, the server is asked for the coin's transaction |
 | `--broadcast` | Sends the signed transaction through the server once it is printed |
+| `--multi` | Signs even if the lock signed another transaction that was never broadcast, cancelling that one ([`cancel`](#cancel)) |
 
 The lock signs first. Its search sets the transaction's locktime, which every signature covers, so a transaction with another input already signed is refused: give it unsigned and sign the other inputs afterwards. For the same reason one transaction can't spend two locks. An output that pays the lock being spent is refused, as in `spend`, and so is a transaction whose one input leaves no fee.
 
@@ -154,6 +157,21 @@ Sends a signed transaction, given in hex or on standard input (`-`), through the
 ```sh
 pqsb broadcast - < signed.hex
 ```
+
+### `cancel`
+
+Cancels the transaction a lock signed and that was never broadcast: its spend is wiped from the record, a note that the lock signed before is kept (`list` shows `unsigned, 1 cancelled`), and the lock can sign another transaction. `spend` and `sign` with `--multi` do the same as they sign the other transaction, once its spend is found.
+
+| Option | What it does |
+|---|---|
+| `--from`, `--index`, `--account`, `--change`, `--seed-file` | The lock, as for `spend` |
+| `--offline` | Cancels without asking the server. Without it, the server must still show the lock's coin unspent |
+
+```sh
+pqsb cancel --from tb1q...
+```
+
+A lock signs once because two of its spends for different transactions show enough of its openings to forge a third with a quantum computer. A cancelled transaction that was never sent and has no copy left shows nothing, so the next spend is as safe as a first. One that was broadcast, or copied somewhere (a file, a backup), does: after cancelling it the lock is protected like an ordinary address, by its ordinary signature, and not against a quantum computer. So `cancel` refuses a lock whose coin the server no longer shows, and `--multi` is never for a transaction that was broadcast.
 
 ## The server
 

@@ -7,6 +7,8 @@
 //! No file is ever changed or replaced, and no two locks share one, so writers never wait for each other and none can
 //! undo another's entry: an entry is written whole to a file of its own beside its place, synced, and then given its
 //! name by an operation that fails if the name is taken. Any number of handles and processes may use one folder.
+//!
+//! A cancelled spend is replaced by a note, `<lock>.cancelled-<request>.json`, that holds no part of the spend.
 
 use std::fs::File;
 use std::io::{Read, Write};
@@ -25,6 +27,14 @@ const PENDING_SUFFIX: &str = ".tmp";
 const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
 
 const ALREADY_RECORDED: &str = "this lock already has a recorded spend";
+const CANCELLED_INFIX: &str = ".cancelled-";
+
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Cancelled {
+    lock: String,
+    request: String,
+}
 
 #[derive(Debug)]
 pub struct FileRecord {
@@ -87,6 +97,33 @@ impl FileRecord {
 
     fn entry_path(&self, lock: &[u8; 32]) -> PathBuf {
         self.folder.join(format!("{}.json", hex(lock)))
+    }
+
+    fn cancelled_path(&self, lock: &[u8; 32], request: &[u8; 32]) -> PathBuf {
+        self.folder.join(format!("{}{CANCELLED_INFIX}{}.json", hex(lock), hex(request)))
+    }
+
+    /// Writes `bytes` to a synced temporary file and renames it to `path`. `Ok(false)` if `path` exists.
+    fn write_new(&self, path: &Path, bytes: &[u8]) -> Result<bool, String> {
+        let failed = |e: std::io::Error| format!("the record of signed locks can't be written: {e}");
+        let mut file = tempfile::Builder::new()
+            .prefix(PENDING_PREFIX)
+            .suffix(PENDING_SUFFIX)
+            .tempfile_in(&self.folder)
+            .map_err(failed)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.as_file().set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
+        }
+        file.write_all(bytes).map_err(failed)?;
+        file.flush().map_err(failed)?;
+        file.as_file().sync_all().map_err(failed)?;
+        match file.persist_noclobber(path) {
+            Ok(_) => Ok(true),
+            Err(e) if e.error.kind() == std::io::ErrorKind::AlreadyExists => Ok(false),
+            Err(e) => Err(failed(e.error)),
+        }
     }
 
     #[cfg(unix)]
@@ -157,24 +194,59 @@ impl SpendRecord for FileRecord {
         if path.symlink_metadata().is_ok() {
             return Err(ALREADY_RECORDED.into());
         }
-        let mut file = tempfile::Builder::new()
-            .prefix(PENDING_PREFIX)
-            .suffix(PENDING_SUFFIX)
-            .tempfile_in(&self.folder)
-            .map_err(failed)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            file.as_file().set_permissions(std::fs::Permissions::from_mode(0o600)).map_err(failed)?;
+        if !self.write_new(&path, &bytes)? {
+            return Err(ALREADY_RECORDED.into());
         }
-        file.write_all(&bytes).map_err(failed)?;
-        file.flush().map_err(failed)?;
-        file.as_file().sync_all().map_err(failed)?;
-        file.persist_noclobber(&path).map_err(|e| match e.error.kind() {
-            std::io::ErrorKind::AlreadyExists => ALREADY_RECORDED.to_owned(),
-            _ => failed(e.error),
-        })?;
         self.sync_folder()
+    }
+
+    fn cancel(&mut self, lock: &[u8; 32], request: &[u8; 32]) -> Result<bool, String> {
+        let failed = |e: std::io::Error| format!("the record of signed locks can't be changed: {e}");
+        match self.read(lock)? {
+            Some(spend) if spend.request == *request => {}
+            _ => return Ok(false),
+        }
+        let note = Cancelled { lock: hex(lock), request: hex(request) };
+        let note = serde_json::to_vec(&note).map_err(|e| failed(std::io::Error::other(e)))?;
+        self.write_new(&self.cancelled_path(lock, request), &note)?;
+        self.sync_folder()?;
+        // Moved aside under a pending name, so an interrupted cancel is wiped by `in_folder`.
+        let aside = self.folder.join(format!("{PENDING_PREFIX}cancelled-{}{PENDING_SUFFIX}", hex(request)));
+        match std::fs::rename(self.entry_path(lock), &aside) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(e) => return Err(failed(e)),
+        }
+        self.sync_folder()?;
+        if let Ok(mut file) = std::fs::OpenOptions::new().write(true).open(&aside)
+            && let Ok(length) = file.metadata().map(|found| found.len())
+        {
+            let zeros = vec![0u8; usize::try_from(length).unwrap_or(0).min(MAX_ENTRY_BYTES)];
+            let _ = file.write_all(&zeros).and_then(|()| file.sync_all());
+        }
+        let _ = std::fs::remove_file(&aside);
+        self.sync_folder()?;
+        Ok(true)
+    }
+
+    fn cancelled(&self, lock: &[u8; 32]) -> Result<Vec<[u8; 32]>, String> {
+        let damaged = || "the record of signed locks is damaged".to_owned();
+        let prefix = format!("{}{CANCELLED_INFIX}", hex(lock));
+        let entries =
+            std::fs::read_dir(&self.folder).map_err(|e| format!("the record of signed locks can't be opened: {e}"))?;
+        let mut requests = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|e| format!("the record of signed locks can't be read: {e}"))?;
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            let Some(request) = name.strip_prefix(&prefix).and_then(|rest| rest.strip_suffix(".json")) else {
+                continue;
+            };
+            let request: [u8; 32] = unhex(request).and_then(|b| b.try_into().ok()).ok_or_else(damaged)?;
+            requests.push(request);
+        }
+        requests.sort_unstable();
+        Ok(requests)
     }
 }
 

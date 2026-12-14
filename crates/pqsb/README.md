@@ -59,6 +59,28 @@ fn receive_and_spend(seed: &[u8; 32], mut tx: Transaction, amount: u64) -> Resul
 }
 ```
 
+## Cancelling a spend that was never broadcast
+
+A lock signs once: `spend_lock` records its spend before returning it, gives the same spend back for the same
+transaction, and refuses any other with `Error::AlreadySigned`. If the transaction it signed was never broadcast and
+should not be, the spend can be cancelled:
+
+- `cancel_spend(lock_script, Some(&request), &mut record)` wipes the recorded spend for that request (`request_digest`
+  of the transaction it was asked for; `None` cancels whatever spend the lock recorded) and leaves a note that it
+  did. The lock may then sign another transaction.
+- `spend_lock_multi(...)` is `spend_lock` that, finding the lock signed another transaction, searches for this one's
+  spend first and cancels the earlier only once it is found. A stopped search leaves the earlier spend as it was.
+
+A spend after a cancelled one says so: `LockSpend::cancelled` counts the spends cancelled before it, and
+`SpendRecord::cancelled` lists their requests.
+
+This gives up the lock's protection against a quantum computer for its coin unless every copy of the cancelled spend
+is gone: two spends of one lock for different transactions show enough of its openings to forge a third. The
+record wipes its own copy; one the caller kept, sent or backed up is out of its reach. The lock's ordinary signature
+still protects the coin against everything else. Cancel only a spend that was never broadcast.
+
+`SpendRecord` implementors add `cancel` and `cancelled` (0.3.0).
+
 ## Features
 
 | Feature | Enables |
