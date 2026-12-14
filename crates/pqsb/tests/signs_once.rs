@@ -2,7 +2,10 @@ mod common;
 
 use bitcoin::{Amount, OutPoint, ScriptBuf, Transaction, TxIn};
 use common::{COIN, TestResult, core_accepts, input, layout, lock_id, output, simple, spending};
-use pqsb::{Error, LockSecrets, MemoryRecord, RecordedSpend, SearchControl, SpendRecord, spend_lock};
+use pqsb::{
+    Error, LockSecrets, MemoryRecord, RecordedSpend, SearchControl, SpendRecord, cancel_spend, request_digest,
+    spend_lock, spend_lock_multi,
+};
 
 const MAX_MONEY: u64 = 21_000_000 * 100_000_000;
 
@@ -123,6 +126,14 @@ impl SpendRecord for LateRecord {
     fn write(&mut self, lock: &[u8; 32], spend: &RecordedSpend) -> Result<(), String> {
         self.entries.write(lock, self.stored.as_ref().unwrap_or(spend))?;
         Err("the folder could not be synced".into())
+    }
+
+    fn cancel(&mut self, lock: &[u8; 32], request: &[u8; 32]) -> Result<bool, String> {
+        self.entries.cancel(lock, request)
+    }
+
+    fn cancelled(&self, lock: &[u8; 32]) -> Result<Vec<[u8; 32]>, String> {
+        self.entries.cancelled(lock)
     }
 }
 
@@ -289,5 +300,87 @@ fn two_locks_never_spend_in_one_transaction() -> TestResult {
     let mut other = spending(vec![input(3), input(4)], vec![output(150_000, 9)]);
     other.input[1].witness = bitcoin::Witness::from_slice(&[vec![1u8; 72], vec![2u8; 33]]);
     spend_lock(&second, &mut other, 0, COIN, &mut record, &SearchControl::new())?;
+    Ok(())
+}
+
+#[test]
+fn an_unbroadcast_spend_is_cancelled_and_the_lock_signs_another() -> TestResult {
+    for (n, again) in [(81u8, false), (82, true)] {
+        let secrets = LockSecrets::derive(&[n; 32], &layout(59))?;
+        let lock = lock_id(&secrets);
+        let mut record = MemoryRecord::default();
+        let mut first = simple();
+        let asked = request_digest(&first, 0, COIN)?;
+        let spend = spend_lock(&secrets, &mut first, 0, COIN, &mut record, &SearchControl::new())?;
+        assert_eq!(spend.cancelled, 0, "its first spend");
+
+        let mut second = simple();
+        second.output[0].value = bitcoin::Amount::from_sat(COIN - 3_000);
+        let before = second.clone();
+        assert_eq!(
+            spend_lock(&secrets, &mut second.clone(), 0, COIN, &mut record, &SearchControl::new()),
+            Err(Error::AlreadySigned)
+        );
+        let stopped = SearchControl::new();
+        stopped.cancel();
+        assert_eq!(
+            spend_lock_multi(&secrets, &mut second.clone(), 0, COIN, &mut record, &stopped),
+            Err(Error::Cancelled)
+        );
+        assert!(record.read(&lock)?.is_some_and(|kept| kept.request == asked));
+
+        let next = if again {
+            spend_lock_multi(&secrets, &mut second, 0, COIN, &mut record, &SearchControl::new())?
+        } else {
+            assert!(!cancel_spend(secrets.script(), Some(&[0; 32]), &mut record)?);
+            assert!(cancel_spend(secrets.script(), Some(&asked), &mut record)?);
+            assert_eq!(record.read(&lock)?, None, "nothing of the spend is left");
+            spend_lock(&secrets, &mut second, 0, COIN, &mut record, &SearchControl::new())?
+        };
+        assert_eq!(next.cancelled, 1, "it says the lock signed before");
+        assert_eq!(record.cancelled(&lock)?, vec![asked]);
+        assert!(core_accepts(&secrets, &second, 0, COIN));
+        assert_ne!(second, before);
+        assert_eq!(
+            spend_lock(&secrets, &mut simple(), 0, COIN, &mut record, &SearchControl::new()),
+            Err(Error::AlreadySigned)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(feature = "file-record")]
+#[test]
+fn a_cancelled_spend_leaves_only_a_note_in_the_folder() -> TestResult {
+    use pqsb::FileRecord;
+
+    let folder = Folder::new()?;
+    let secrets = LockSecrets::derive(&[83; 32], &layout(59))?;
+    let lock = lock_id(&secrets);
+    let mut record = FileRecord::in_folder(folder.path())?;
+    let mut first = simple();
+    let asked = request_digest(&first, 0, COIN)?;
+    let spend = spend_lock(&secrets, &mut first, 0, COIN, &mut record, &SearchControl::new())?;
+    let opening = spend.witness.iter().find(|item| item.len() >= 50).ok_or("an item of the spend")?.clone();
+
+    assert!(cancel_spend(secrets.script(), None, &mut record)?);
+    assert!(!cancel_spend(secrets.script(), None, &mut record)?, "nothing left to cancel");
+    let mut files = Vec::new();
+    for entry in std::fs::read_dir(folder.path())? {
+        let entry = entry?;
+        files.push((entry.file_name().to_string_lossy().into_owned(), std::fs::read(entry.path())?));
+    }
+    assert_eq!(files.len(), 1, "{:?}", files.iter().map(|f| &f.0).collect::<Vec<_>>());
+    assert!(files[0].0.contains(".cancelled-"));
+    let hex: String = opening.iter().map(|b| format!("{b:02x}")).collect();
+    assert!(!String::from_utf8_lossy(&files[0].1).contains(&hex), "the note holds nothing of the spend");
+
+    let mut reopened = FileRecord::in_folder(folder.path())?;
+    assert_eq!(reopened.read(&lock)?, None);
+    assert_eq!(reopened.cancelled(&lock)?, vec![asked]);
+    let mut second = spending(vec![input(1)], vec![output(COIN - 3_000, 9)]);
+    let next = spend_lock(&secrets, &mut second, 0, COIN, &mut reopened, &SearchControl::new())?;
+    assert_eq!(next.cancelled, 1);
+    assert!(core_accepts(&secrets, &second, 0, COIN));
     Ok(())
 }

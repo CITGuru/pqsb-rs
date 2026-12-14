@@ -24,7 +24,8 @@ use bitcoin::transaction::Version;
 use bitcoin::{Address, Amount, Network, OutPoint, ScriptBuf, Sequence, Transaction, TxIn, TxOut, Witness};
 use clap::{Args, Parser, Subcommand, ValueEnum};
 use pqsb::{
-    LockLayout, LockSecrets, LockSpend, SearchControl, SpendRecord, build_lock_address, build_lock_output, spend_lock,
+    LockLayout, LockSecrets, LockSpend, SearchControl, SpendRecord, build_lock_address, build_lock_output,
+    cancel_spend, spend_lock, spend_lock_multi,
 };
 
 use crate::chain::{Coin, Server};
@@ -71,6 +72,8 @@ enum Command {
     Sign(SignArgs),
     /// Send a signed transaction to the network through the server
     Broadcast(BroadcastArgs),
+    /// Cancel the transaction a lock signed but that was never broadcast, so the lock can sign another
+    Cancel(CancelArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
@@ -219,6 +222,9 @@ struct SpendArgs {
     /// Send the signed transaction to the network through the server
     #[arg(long)]
     broadcast: bool,
+    /// Sign even if the lock already signed another transaction that was never broadcast, cancelling it
+    #[arg(long)]
+    multi: bool,
 }
 
 #[derive(Debug, Args)]
@@ -239,6 +245,18 @@ struct SignArgs {
     /// Send the signed transaction to the network through the server
     #[arg(long)]
     broadcast: bool,
+    /// Sign even if the lock already signed another transaction that was never broadcast, cancelling it
+    #[arg(long)]
+    multi: bool,
+}
+
+#[derive(Debug, Args)]
+struct CancelArgs {
+    #[command(flatten)]
+    lock: LockArgs,
+    /// Cancel without checking with the server that the lock's coin is unspent
+    #[arg(long)]
+    offline: bool,
 }
 
 #[derive(Debug, Args)]
@@ -319,10 +337,15 @@ fn run(cli: &Cli) -> Result<(), Failure> {
                 }
             };
             let mut record = wallet.record()?;
-            let request = Request { input: sign.input, amount, network: net.into() };
+            let request = Request { input: sign.input, amount, network: net.into(), multi: sign.multi };
             sign_transaction(&secrets, &mut tx, &request, &mut record)?;
             println!("{}", serialize_hex(&tx));
             publish(through.as_ref(), &tx)?;
+        }
+        Command::Cancel(args) => {
+            let secrets = find_lock(&wallet, net, &Kind::layouts(args.lock.place.kind), &args.lock)?;
+            let asked = if args.offline { None } else { Some(server()?) };
+            cancel(&secrets, net, asked.as_ref(), &mut wallet.record()?)?;
         }
         Command::Broadcast(broadcast) => {
             let tx = read_transaction(&broadcast.tx)?;
@@ -407,7 +430,12 @@ fn list(wallet: &Wallet, net: Net) -> Result<(), Failure> {
     let record = wallet.record()?;
     let sdk = wallet.sdk(net.into())?;
     for lock in locks {
-        let state = if record.read(&lock_name(&lock.address)?)?.is_some() { "signed" } else { "unsigned" };
+        let name = lock_name(&lock.address)?;
+        let signed = if record.read(&name)?.is_some() { "signed" } else { "unsigned" };
+        let state = match record.cancelled(&name)?.len() {
+            0 => signed.to_owned(),
+            n => format!("{signed}, {n} cancelled"),
+        };
         let kind = match sdk.layout_of(&lock) {
             Ok(layout) if layout.tags.is_some() => "tags",
             Ok(_) => "pins",
@@ -524,7 +552,7 @@ fn send(
         }
     }
 
-    let request = Request { input: 0, amount: coin.amount, network };
+    let request = Request { input: 0, amount: coin.amount, network, multi: spend.multi };
     sign_transaction(secrets, &mut tx, &request, record)?;
     Ok(tx)
 }
@@ -553,6 +581,36 @@ struct Request {
     input: usize,
     amount: u64,
     network: Network,
+    multi: bool,
+}
+
+/// Cancels the lock's signed, unbroadcast transaction. With `server`, refuses if the lock's coin is gone.
+fn cancel(
+    secrets: &LockSecrets,
+    net: Net,
+    server: Option<&Server>,
+    record: &mut dyn SpendRecord,
+) -> Result<(), Failure> {
+    let address = build_lock_address(net.into(), secrets.script());
+    let lock = lock_name(&address)?;
+    if record.read(&lock)?.is_none() {
+        return Err(format!("{address} has signed no transaction to cancel").into());
+    }
+    if let Some(server) = server {
+        eprintln!("asking {} whether the coin at {address} is still there", server.name());
+        server.coin(&address, &build_lock_output(secrets.script()), None).map_err(|why| {
+            format!(
+                "{why}. Its signed transaction may have been broadcast, and cancelling it would only weaken the lock: \
+                 --offline to cancel without asking"
+            )
+        })?;
+    }
+    if !cancel_spend(secrets.script(), None, record)? {
+        return Err(format!("{address} has signed no transaction to cancel").into());
+    }
+    eprintln!("the transaction {address} signed is cancelled: the lock can sign another");
+    eprintln!("its protection against a quantum computer holds only if no copy of the cancelled one survived");
+    Ok(())
 }
 
 fn sign_transaction(
@@ -576,8 +634,24 @@ fn sign_transaction(
     let spend = std::thread::scope(|scope| {
         scope.spawn(|| report(&control, &done, started));
         let _finished = Finished(&done);
-        spend_lock(secrets, tx, request.input, request.amount, record, &control)
+        if request.multi {
+            spend_lock_multi(secrets, tx, request.input, request.amount, record, &control)
+        } else {
+            spend_lock(secrets, tx, request.input, request.amount, record, &control)
+        }
+    })
+    .inspect_err(|why| {
+        if *why == pqsb::Error::AlreadySigned {
+            eprintln!("it signed another transaction: if that one was never broadcast, `pqsb cancel` or --multi");
+        }
     })?;
+    if spend.cancelled > 0 {
+        eprintln!(
+            "warning: this lock signed {} other transaction(s) that were cancelled: it is protected against a quantum \
+             computer only if no copy of them survived",
+            spend.cancelled
+        );
+    }
 
     if spend.tries == 0 {
         eprintln!("this lock had already signed this transaction: this is its recorded spend");
@@ -699,6 +773,7 @@ mod tests {
             fee_rate,
             allow_high_fee: false,
             broadcast: false,
+            multi: false,
         }
     }
 
@@ -875,7 +950,7 @@ mod tests {
             input: vec![TxIn { previous_output: coin().outpoint, ..TxIn::default() }],
             output: vec![TxOut { value: Amount::from_sat(COIN), script_pubkey: ScriptBuf::from_bytes(vec![0x51]) }],
         };
-        let request = Request { input: 0, amount: COIN, network: Network::Testnet4 };
+        let request = Request { input: 0, amount: COIN, network: Network::Testnet4, multi: false };
         let signed = sign_transaction(&secrets, &mut outside, &request, &mut wallet.record()?);
         assert!(refused(signed.map(|_| "it was signed".into()).or_else(Ok)));
         assert_eq!(std::fs::read_dir(wallet.home().join("record"))?.count(), 0);
@@ -1040,13 +1115,46 @@ mod tests {
             input.witness = Witness::new();
             input.sequence = Sequence::ENABLE_LOCKTIME_NO_RBF;
         }
-        let request = Request { input: 0, amount: COIN, network: Network::Testnet4 };
+        let request = Request { input: 0, amount: COIN, network: Network::Testnet4, multi: false };
         assert_eq!(sign_transaction(&secrets, &mut outside, &request, &mut wallet.record()?)?.tries, 0);
         assert_eq!(outside, tx);
 
         let record = wallet.record()?;
         assert!(record.read(&lock_name(&from)?)?.is_some());
         assert!(record.read(&lock_name(&unspent)?)?.is_none());
+
+        let multi = SpendArgs { multi: true, ..spend_args(&from, Some(3_000), None) };
+        let other = send(&secrets, Net::Testnet4, &multi, &coin(), &mut wallet.record()?)?;
+        assert_ne!(other, tx);
+        assert!(bitcoinconsensus::verify(&lock_output, COIN, &serialize(&other), None, 0).is_ok());
+        assert_eq!(wallet.record()?.cancelled(&lock_name(&from)?)?.len(), 1);
+
+        cancel(&secrets, Net::Testnet4, None, &mut wallet.record()?)?;
+        assert!(wallet.record()?.read(&lock_name(&from)?)?.is_none());
+        assert!(cancel(&secrets, Net::Testnet4, None, &mut wallet.record()?).is_err(), "nothing left to cancel");
+        let third =
+            send(&secrets, Net::Testnet4, &spend_args(&from, Some(4_000), None), &coin(), &mut wallet.record()?)?;
+        assert!(bitcoinconsensus::verify(&lock_output, COIN, &serialize(&third), None, 0).is_ok());
+        assert_eq!(wallet.record()?.cancelled(&lock_name(&from)?)?.len(), 2);
+        Ok(())
+    }
+
+    #[test]
+    fn cancel_refuses_a_lock_whose_coin_the_server_no_longer_shows() -> TestResult {
+        let (_folder, wallet) = restored()?;
+        let layout = quick_layout();
+        let from = address(&wallet, Net::Testnet4, &layout, &place_args(None))?;
+        let secrets = find_lock(&wallet, Net::Testnet4, std::slice::from_ref(&layout), &lock_args(Some(&from), None))?;
+        let script = build_lock_output(secrets.script());
+        send(&secrets, Net::Testnet4, &spend_args(&from, Some(2_000), None), &coin(), &mut wallet.record()?)?;
+
+        let paid = funding(&script);
+        let (server, _sent) = serving("[]".to_owned(), &paid)?;
+        assert!(cancel(&secrets, Net::Testnet4, Some(&server), &mut wallet.record()?).is_err());
+        assert!(wallet.record()?.read(&lock_name(&from)?)?.is_some());
+        let (server, _sent) = serving(listing(paid.compute_txid(), 1, COIN, true), &paid)?;
+        cancel(&secrets, Net::Testnet4, Some(&server), &mut wallet.record()?)?;
+        assert!(wallet.record()?.read(&lock_name(&from)?)?.is_none());
         Ok(())
     }
 

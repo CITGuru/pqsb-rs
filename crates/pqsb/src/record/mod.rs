@@ -38,7 +38,9 @@ pub struct RecordedSpend {
 /// What [`spend_lock`] relies on:
 ///
 /// - `write` adds an entry for a lock that has none, and refuses a lock that already has one: an entry is never
-///   replaced, whoever wrote it and whatever it says.
+///   replaced, whoever wrote it and whatever it says, except by `cancel`.
+/// - `cancel` removes the lock's entry for `request` and records that it was cancelled. It returns `Ok(true)` only
+///   once that will survive a crash.
 /// - `write` returns `Ok` only once the entry will survive a crash. A record that loses an entry lets a lock sign
 ///   twice.
 /// - `read` returns an entry only if it is one that will survive a crash, `Ok(None)` only if the lock has none, and
@@ -47,6 +49,67 @@ pub struct RecordedSpend {
 pub trait SpendRecord {
     fn read(&self, lock: &[u8; 32]) -> Result<Option<RecordedSpend>, String>;
     fn write(&mut self, lock: &[u8; 32], spend: &RecordedSpend) -> Result<(), String>;
+    fn cancel(&mut self, lock: &[u8; 32], request: &[u8; 32]) -> Result<bool, String>;
+    /// The requests of the lock's cancelled spends, sorted.
+    fn cancelled(&self, lock: &[u8; 32]) -> Result<Vec<[u8; 32]>, String>;
+}
+
+/// The digest a spend of input `input` of `tx` is recorded under ([`RecordedSpend::request`]).
+pub fn request_digest(tx: &Transaction, input: usize, amount: u64) -> Result<[u8; 32], Error> {
+    digest_request(tx, input, amount)
+}
+
+/// Cancels the lock's recorded spend for `request` (or any, if `None`) so the lock can sign another transaction.
+/// Returns whether there was one.
+///
+/// Only for a spend that was never broadcast. If a copy of it survives anywhere, the next spend lets a quantum
+/// attacker forge a third.
+pub fn cancel_spend(
+    lock_script: &[u8],
+    request: Option<&[u8; 32]>,
+    record: &mut dyn SpendRecord,
+) -> Result<bool, Error> {
+    let lock = sha256::Hash::hash(lock_script).to_byte_array();
+    let request = match request {
+        Some(request) => *request,
+        None => match record.read(&lock).map_err(Error::Record)? {
+            Some(recorded) => recorded.request,
+            None => return Ok(false),
+        },
+    };
+    record.cancel(&lock, &request).map_err(Error::Record)
+}
+
+/// [`spend_lock`], but if the lock already signed another transaction, that spend is cancelled once this one is
+/// found ([`cancel_spend`]). Only for a spend that was never broadcast.
+pub fn spend_lock_multi(
+    secrets: &LockSecrets,
+    tx: &mut Transaction,
+    input: usize,
+    amount: u64,
+    record: &mut dyn SpendRecord,
+    control: &SearchControl,
+) -> Result<LockSpend, Error> {
+    match spend_lock(secrets, tx, input, amount, record, control) {
+        Err(Error::AlreadySigned) => {}
+        other => return other,
+    }
+    check_request(secrets, tx, input, amount)?;
+    let lock = sha256::Hash::hash(secrets.script()).to_byte_array();
+    let mut spend = find_spend(secrets, tx, input, amount, control)?;
+    if !accepted(secrets, tx, input, amount, &spend) {
+        spend.witness.zeroize();
+        return Err(Error::Rejected);
+    }
+    if control.is_cancelled() {
+        spend.witness.zeroize();
+        return Err(Error::Cancelled);
+    }
+    if let Some(earlier) = record.read(&lock).map_err(Error::Record)? {
+        record.cancel(&lock, &earlier.request).map_err(Error::Record)?;
+    }
+    spend.witness.zeroize();
+    spend_lock(secrets, tx, input, amount, record, control)
 }
 
 /// Spends `secrets`' lock as input `input` of `tx`, a coin of `amount` satoshis: sets the locktime, the lock input's
@@ -73,11 +136,13 @@ pub fn spend_lock(
     let lock = sha256::Hash::hash(secrets.script()).to_byte_array();
     let request = digest_request(tx, input, amount)?;
 
+    let cancelled = record.cancelled(&lock).map_err(Error::Record)?.len();
     if let Some(recorded) = record.read(&lock).map_err(Error::Record)? {
-        return release(tx, input, &request, recorded);
+        return release(tx, input, &request, recorded, cancelled);
     }
 
     let mut spend = find_spend(secrets, tx, input, amount, control)?;
+    spend.cancelled = cancelled;
     if !accepted(secrets, tx, input, amount, &spend) {
         spend.witness.zeroize();
         return Err(Error::Rejected);
@@ -101,7 +166,7 @@ pub fn spend_lock(
             let Some(why) = why else { return Err(Error::Cancelled) };
             // Write may have failed because another handle won or a prior crash left a durable entry.
             match record.read(&lock) {
-                Ok(Some(existing)) => release(tx, input, &request, existing),
+                Ok(Some(existing)) => release(tx, input, &request, existing, cancelled),
                 Ok(None) | Err(_) => Err(Error::Record(why)),
             }
         }
@@ -130,6 +195,7 @@ fn release(
     input: usize,
     request: &[u8; 32],
     recorded: RecordedSpend,
+    cancelled: usize,
 ) -> Result<LockSpend, Error> {
     if recorded.request != *request {
         return Err(Error::AlreadySigned);
@@ -140,6 +206,7 @@ fn release(
         witness: recorded.witness,
         arrangements: recorded.arrangements,
         tries: 0,
+        cancelled,
     };
     apply(tx, input, &spend)?;
     Ok(spend)

@@ -94,7 +94,9 @@ pub use pqsb_script::{
 };
 #[cfg(feature = "file-record")]
 pub use record::FileRecord;
-pub use record::{MemoryRecord, RecordedSpend, SpendRecord, spend_lock};
+pub use record::{
+    MemoryRecord, RecordedSpend, SpendRecord, cancel_spend, request_digest, spend_lock, spend_lock_multi,
+};
 pub use secrets::LockSecrets;
 pub use spend::{LockSpend, SearchControl};
 
